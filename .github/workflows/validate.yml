@@ -29,17 +29,11 @@ jobs:
             httpx2: "2.14.0"
             requirements: requirements_test.txt
           - ha: "2026.10.4"
-            httpx2: "2.14.0"
+            httpx2: "2.16.0"
             requirements: requirements_test_2026_10.txt
           - ha: "2026.7.4"
-            httpx2: "2.14.0"
+            httpx2: "2.16.0"
             requirements: requirements_test_2026_7.txt
-          - ha: "2026.10.4"
-            httpx2: "2.16.0"
-            requirements: requirements_test_2026_10_httpx2_2_16.txt
-          - ha: "2026.7.4"
-            httpx2: "2.16.0"
-            requirements: requirements_test_2026_7_httpx2_2_16.txt
     steps:
       - name: Check out repository
         uses: actions/checkout@v7

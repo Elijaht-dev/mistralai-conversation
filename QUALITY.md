@@ -19,9 +19,9 @@ release requirements. User configuration is covered in [README.md](README.md).
 ### Lifecycle and compatibility
 
 Home Assistant 2026.7.4 is the supported minimum. The runtime pins Mistral SDK
-3.7.0. HA supplies HTTPX2 on 2026.11; older versions install it through the SDK's
-dependency. Test environments pin HTTPX2 2.14.0 and also cover 2.16.0 on older HA
-versions, matching their current fresh-install resolution.
+3.7.0. CI tests HA 2026.11 with Core's HTTPX2 2.14.0 pin. Older HA versions
+install HTTPX2 through the SDK's dependency. CI tests those baselines with
+HTTPX2 2.16.0, which resolved in clean installations.
 
 HA 2026.11 supplies the shared HTTPX2 client. Older supported versions use an
 owned HTTPX2 client per account with HA's verified TLS context. Setup failures,
@@ -199,10 +199,10 @@ HACS validation and Hassfest. Public repositories also run the official HACS
 validator. Strict mypy runs on the primary HA baseline. Branch coverage must
 remain at or above 85%.
 
-The HA/HTTPX2 combinations below use separate pinned environments. The primary one
-uses the official HA fixtures at the release source commit; older baselines use
-their matching fixture packages. Fresh-process tests enable HA's blocking-call
-detector and exercise the real SDK with mocked HTTP and local TLS transports.
+CI runs one pinned environment per HA baseline. The primary environment uses
+the official HA fixtures at the release source commit. Older baselines use their
+matching fixture packages. Fresh-process tests enable HA's blocking-call detector
+and exercise the real SDK with mocked HTTP and local TLS transports.
 Normal tests and CI never call the live Mistral API.
 
 The primary test baseline is HA 2026.11.1 with its matching official fixtures.

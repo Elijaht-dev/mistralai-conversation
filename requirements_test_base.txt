@@ -1,4 +1,4 @@
-hassil==3.12.1
+hassil==3.13.0
 ha-ffmpeg==3.2.2
 gazetteer-matcher==1.2.0
 home-assistant-intents==2026.10.27
@@ -7,4 +7,4 @@ mypy==2.4.1
 mutagen==1.48.1
 pytest-cov==7.1.0
 PyTurboJPEG==2.6.1
-ruff==0.17.5
+ruff==0.17.6

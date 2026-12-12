@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import mimetypes
 from collections.abc import (
     AsyncGenerator,
@@ -13,6 +14,7 @@ from collections.abc import (
 )
 from contextlib import aclosing
 from dataclasses import dataclass, field
+from functools import partial
 from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Never, cast
@@ -39,6 +41,7 @@ from mistralai.client.models import (
     FunctionCall,
     ImageURLChunk,
     JSONSchema,
+    PromptTokensDetails,
     ReferenceChunk,
     ResponseFormat,
     SystemMessage,
@@ -55,6 +58,8 @@ from mistralai.client.models.contentchunk import ContentChunk
 from mistralai.client.models.thinkchunk import Thinking
 from mistralai.client.types import UNSET
 from mistralai.client.types.basemodel import Unset
+from mistralai.client.utils.eventstreaming import EventStreamAsync, stream_events_async
+from mistralai.client.utils.unmarshal_json_response import unmarshal_json_response
 
 from .const import (
     CONF_MAX_TOKENS,
@@ -96,7 +101,6 @@ from .tool_calls import ToolCallAccumulator, ToolCallDecodeError
 if TYPE_CHECKING:
     import probatio as vol
     from homeassistant.util.json import JsonObjectType
-    from mistralai.client.utils.eventstreaming import EventStreamAsync
 else:
     # Keep schema annotations compatible with Home Assistant's runtime alias.
     import voluptuous as vol
@@ -310,21 +314,52 @@ def _thinking_text(chunk: ThinkChunk) -> Iterator[str]:
             yield item.text
 
 
+def _decode_chat_event(response: httpx2.Response, raw: str) -> CompletionEvent:
+    """Keep malformed optional cache counts out of SDK integer coercion."""
+    if '"prompt_tokens_details"' in raw:
+        event = json.loads(raw)
+        data = event.get("data")
+        usage = data.get("usage") if isinstance(data, dict) else None
+        if isinstance(usage, dict):
+            details = usage.get("prompt_tokens_details")
+            if details is not None and not isinstance(details, dict):
+                del usage["prompt_tokens_details"]
+                raw = json.dumps(event)
+            elif (
+                isinstance(details, dict)
+                and "cached_tokens" in details
+                and type(details["cached_tokens"]) is not int
+            ):
+                del details["cached_tokens"]
+                raw = json.dumps(event)
+    return unmarshal_json_response(CompletionEvent, response, raw)
+
+
+def _chat_events(
+    stream: AsyncIterable[CompletionEvent],
+) -> AsyncIterable[CompletionEvent]:
+    """Use the SDK SSE parser with cache validation before model construction."""
+    if not isinstance(stream, EventStreamAsync):
+        return stream
+    return stream_events_async(
+        stream.response, partial(_decode_chat_event, stream.response), "[DONE]"
+    )
+
+
 def _cached_input_tokens(usage: UsageInfo) -> int | None:
-    """Read optional cache usage without trusting untyped SDK extensions."""
-    details: object = usage.additional_properties.get("prompt_tokens_details")
-    if not isinstance(details, dict):
+    """Distinguish a reported zero from the SDK's default for absent fields."""
+    details = usage.prompt_tokens_details
+    if not isinstance(details, PromptTokensDetails):
         return None
-    cached_tokens: object = details.get("cached_tokens")
     if (
-        isinstance(cached_tokens, bool)
-        or not isinstance(cached_tokens, int)
-        or cached_tokens < 0
+        "cached_tokens" not in details.model_fields_set
+        or "prompt_tokens" not in usage.model_fields_set
+        or details.cached_tokens is None
         or usage.prompt_tokens is None
-        or cached_tokens > usage.prompt_tokens
+        or not 0 <= details.cached_tokens <= usage.prompt_tokens
     ):
         return None
-    return cached_tokens
+    return details.cached_tokens
 
 
 async def _transform_stream(  # noqa: PLR0912
@@ -339,7 +374,7 @@ async def _transform_stream(  # noqa: PLR0912
     native_content = MistralNativeContent()
     yield {"role": "assistant"}
 
-    async for event in stream:
+    async for event in _chat_events(stream):
         data = event.data
         if data.usage is not None:
             stats = {

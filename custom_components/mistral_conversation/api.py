@@ -65,7 +65,7 @@ from .errors import (
     classify_api_error,
 )
 
-# SDK 3.7.0's lazy exports do not cache resolved attributes. Merely importing
+# The SDK's lazy exports do not cache resolved attributes. Merely importing
 # their modules still calls import_module (with relative names) on every access.
 # Bind the original public objects once while HA imports this integration in its
 # import executor. No SDK function is replaced and no blocking warning is muted.
@@ -311,7 +311,7 @@ async def _connect_realtime(
     client: Mistral, model: str, *, language: str | None = None
 ) -> AsyncGenerator[RealtimeConnection]:
     """Open a verified HA-safe socket, then use the SDK's protocol objects."""
-    # SDK 3.7.0 connect() cannot accept a prepared SSLContext. Its default
+    # The SDK's connect() cannot accept a prepared SSLContext. Its default
     # websockets transport loads certificates on HA's loop. Keep this narrow
     # connection adapter until that public SDK API can receive HA's context;
     # all audio messages and event parsing remain owned by the official SDK.

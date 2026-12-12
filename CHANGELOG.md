@@ -3,7 +3,20 @@
 Release history follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [Unreleased] - 1.3.0
+
+### Fixed
+
+- Identify the model and entity in deprecation warnings (#119). Log the
+  affected setting instead of the full model list. Open the repair
+  correctly even when Mistral supplies no replacement. Check compatibility
+  before saving and handle the AI Task image tool independently.
+
+### Changed
+
+- Update to Mistral SDK 3.11.0, Home Assistant 2026.11.3 test fixtures,
+  Hassil 3.13.0, Home Assistant Intents 2026.11.25 and Ruff 0.17.6.
+  Preserve cached-token tracing with the SDK's typed usage details.
 
 ## [1.2.0] - 2026-11-18
 

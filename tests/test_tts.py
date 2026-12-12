@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 from collections.abc import AsyncGenerator
+from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -26,8 +27,10 @@ from custom_components.mistral_conversation.const import (
     MAX_TTS_TEXT_LENGTH,
     REQUEST_TIMEOUT_MS,
     SUBENTRY_TYPE_TTS,
+    MistralModel,
     MistralVoice,
 )
+from custom_components.mistral_conversation.repairs import async_create_fix_flow
 from tests.ha import MockConfigEntry
 
 from .helpers import mistral_error
@@ -122,6 +125,37 @@ async def test_tts_properties_and_saved_voices(
     voices = entity.async_get_supported_voices("en-US")
     assert [voice.voice_id for voice in voices] == ["voice-2", "voice-1"]
     assert voices[1].name == "Home (en, fr)"
+
+
+async def test_tts_repair_preserves_voice_and_synthesis_mode(
+    hass, tts_component, issue_registry
+):
+    """Do not suggest a realtime-only model for a Standard speech entity."""
+    entry, _ = tts_component
+    subentry = next(iter(entry.subentries.values()))
+    before = dict(subentry.data)
+    entry.runtime_data.async_set_updated_data(
+        [
+            MistralModel(
+                id=DEFAULT_TTS_MODEL,
+                deprecation=datetime(2026, 10, 31, tzinfo=UTC),
+                replacement_model="realtime-only",
+            ),
+            MistralModel(
+                id="realtime-only", audio_speech=True, audio_speech_modes=("realtime",)
+            ),
+            MistralModel(id="new-tts", audio_speech=True),
+        ]
+    )
+    issue_id = f"model_deprecated_{subentry.subentry_id}"
+    issue = issue_registry.async_get_issue(DOMAIN, issue_id)
+    flow = await async_create_fix_flow(hass, issue_id, issue.data)
+    flow.hass = hass
+    form = await flow.async_step_init()
+    options = form["data_schema"].schema[CONF_MODEL].config["options"]
+    assert [option["value"] for option in options] == ["new-tts"]
+    await flow.async_step_init({CONF_MODEL: "new-tts"})
+    assert subentry.data == {**before, CONF_MODEL: "new-tts"}
 
 
 async def test_tts_rejects_known_chat_model_before_sending_text(hass, tts_component):

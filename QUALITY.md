@@ -19,7 +19,7 @@ release requirements. User configuration is covered in [README.md](README.md).
 ### Lifecycle and compatibility
 
 Home Assistant 2026.7.4 is the supported minimum. The runtime pins Mistral SDK
-3.7.0. CI tests HA 2026.11 with Core's HTTPX2 2.14.0 pin. Older HA versions
+3.11.0. CI tests HA 2026.11.3 with Core's HTTPX2 2.14.0 pin. Older HA versions
 install HTTPX2 through the SDK's dependency. CI tests those baselines with
 HTTPX2 2.16.0, which resolved in clean installations.
 
@@ -50,6 +50,11 @@ language choices, model selections, modes and subentry IDs are preserved.
   and fine-tuned IDs remain configurable.
 - Exact model IDs take precedence over aliases. Documented model-specific
   reasoning rules are shared by configuration and runtime.
+- Repairs use discovery metadata for each configured model, including the
+  independent AI Task image tool. The SDK deprecation date is distinct from
+  retirement. Only explicit confirmation changes a setting. Known replacements
+  must support the saved options. Debug logs identify the model IDs, setting,
+  date and provider suggestion without logging entity titles or the catalog.
 - Automatic reasoning leaves the choice to Mistral. Unsupported reasoning
   parameters are omitted or rejected locally, according to model capabilities.
 - Provider-native signed reasoning is replayed in its original format.
@@ -65,9 +70,9 @@ language choices, model selections, modes and subentry IDs are preserved.
   responsible for prompt preparation, exposure and permissions.
 - Stream usage traces retain total input/output counts and add
   `cached_input_tokens` only for a provider-reported integer between zero and
-  the total input count. SDK additional properties are checked at the typed
-  provider boundary; missing or malformed cache details are omitted. Usage-only
-  events are supported, and no key or prompt content is added to token traces.
+  the total input count. The integration filters invalid optional counts before
+  SDK validation and distinguishes a reported zero from a missing count.
+  Usage-only events are supported. Traces exclude cache keys and prompts.
   Integration debug logging reports the same numeric counts without request or
   response content.
 - Conversation replay omits external tool calls and their matched results
@@ -205,13 +210,40 @@ matching fixture packages. Fresh-process tests enable HA's blocking-call detecto
 and exercise the real SDK with mocked HTTP and local TLS transports.
 Normal tests and CI never call the live Mistral API.
 
-The primary test baseline is HA 2026.11.1 with its matching official fixtures.
-Test environments pin mypy 2.4.1, Ruff 0.17.5 and Mutagen 1.48.1.
+The primary test baseline is HA 2026.11.3 with its matching official fixtures.
+Test environments pin mypy 2.4.1, Ruff 0.17.6 and Mutagen 1.48.1.
 The test environment pins PyTurboJPEG 2.6.1. A real JPEG encode/decode test uses
 checksum-verified libjpeg-turbo 3.2.1. Setup and commands are in
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Recorded validation
+
+### Unreleased 1.3.0 candidate
+
+On 2026-12-12, the candidate passed Ruff formatting and lint, strict mypy on
+the primary baseline, dependency checks, English/French translation parity
+and offline HACS validation with Python 3.14.7 and Mistral SDK 3.11.0.
+The extra 2026.12.2 run used the matching Core fixtures.
+
+| Home Assistant | HTTPX2 | Tests passed / skipped | Total coverage | Branch coverage |
+| --- | --- | --- | --- | --- |
+| 2026.12.2 | 2.14.0 | 744 / 0 | 95.62% | 91.76% |
+| 2026.11.3 | 2.14.0 | 744 / 0 | 95.62% | 91.76% |
+| 2026.10.4 | 2.16.0 | 701 / 43 | 92.38% | 88.04% |
+| 2026.7.4 | 2.16.0 | 701 / 43 | 92.49% | 88.15% |
+
+The older baselines skip the AI Task evaluation API introduced in 2026.11.
+The Home Assistant repairs manager test covers opening a warning before
+the announced date, confirming a compatible replacement and clearing the
+issue without changing other settings. Separate tests cover simultaneous
+speech and image warnings and stale repairs.
+
+A separate read-only model discovery check and local SDK replay confirmed
+that only `voxtral-mini-latest` carried a deprecation date among the three
+IDs in #119 for the account checked. The public model list also included
+`mistral-medium-latest` among deprecated models. Repairs follow the API.
+The candidate still requires installation and the full release smoke test
+on a real instance, plus public HACS and Hassfest CI.
 
 ### Version 1.2.0 validation
 

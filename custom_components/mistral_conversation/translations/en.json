@@ -277,7 +277,7 @@
       "message": "The generated image exceeds the supported maximum of 20 MB."
     },
     "invalid_repair_data": {
-      "message": "The model repair does not contain a valid account, configured entity, and replacement."
+      "message": "This repair is no longer valid. Check the current model settings."
     },
     "json_parse_error": {
       "message": "Mistral AI returned data that could not be parsed as the requested structure."
@@ -373,17 +373,37 @@
   "issues": {
     "model_deprecated": {
       "fix_flow": {
+        "error": {
+          "invalid_replacement": "Choose a model that supports the current settings and is not deprecated."
+        },
         "step": {
           "init": {
             "data": {
               "model": "Replacement model"
             },
-            "description": "Replace **{model}** for the configured entity **{subentry_name}**.",
-            "title": "Replace deprecated Mistral model"
+            "description": "Mistral lists **{deprecation_date}** as the deprecation date for **{model}**. Choose a replacement for **{subentry_name}**.",
+            "title": "Replace Mistral model"
           }
         }
       },
-      "title": "A configured Mistral model is deprecated"
+      "title": "Mistral announced deprecation of {model} for {subentry_name}"
+    },
+    "image_model_deprecated": {
+      "fix_flow": {
+        "error": {
+          "invalid_replacement": "Choose a model that supports the current settings and is not deprecated."
+        },
+        "step": {
+          "init": {
+            "data": {
+              "model": "Replacement model"
+            },
+            "description": "Mistral lists **{deprecation_date}** as the deprecation date for **{model}**. Choose a replacement for the image tool on **{subentry_name}**. The data model will stay the same.",
+            "title": "Replace Mistral image tool model"
+          }
+        }
+      },
+      "title": "Mistral announced deprecation of the image tool model {model} for {subentry_name}"
     }
   },
   "selector": {

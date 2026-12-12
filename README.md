@@ -2,7 +2,7 @@
 
 [![Validate](https://github.com/Elijaht-dev/mistralai-conversation/actions/workflows/validate.yml/badge.svg)](https://github.com/Elijaht-dev/mistralai-conversation/actions/workflows/validate.yml)
 [![Home Assistant 2026.7.4+](https://img.shields.io/badge/Home%20Assistant-2026.7.4%2B-41BDF5.svg)](https://www.home-assistant.io/)
-[![Mistral SDK 3.7.0](https://img.shields.io/badge/mistralai-3.7.0-FA520F.svg)](https://pypi.org/project/mistralai/)
+[![Mistral SDK 3.11.0](https://img.shields.io/badge/mistralai-3.11.0-FA520F.svg)](https://pypi.org/project/mistralai/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Open your Home Assistant instance and add this repository to HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=Elijaht-dev&repository=mistralai-conversation&category=integration)
 
@@ -89,6 +89,24 @@ offers Realtime 3, Mini Transcribe 3 and Small Transcribe 3.
 
 Known incompatible capabilities are rejected locally. Unknown custom models
 remain configurable; Mistral determines whether their requests are supported.
+
+### Model deprecation repairs
+
+Open **Settings > System > Repairs** to see which model and entity are affected.
+Home Assistant opens a repair as soon as the Mistral API returns a deprecation
+date for a configured model, even if that date is in the future. The model
+can still work. Check [Mistral's model list](https://docs.mistral.ai/models)
+for retirement dates. The public list and the API can differ.
+The repair suggests a compatible replacement when Mistral supplies one. You
+can also enter a custom ID. Only the selected setting changes when you submit.
+
+For older configurations, check both speech-to-text and the AI Task image
+tool. For example, `voxtral-mini-latest` can move to
+`voxtral-mini-transcribe-3` (also listed as `voxtral-mini-transcribe-3-0`)
+for Batch transcription, and
+`mistral-medium-latest` can move to `mistral-large-4` for the image tool.
+Check model access and pricing before switching. The AI Task data model
+and Conversation model can stay on `mistral-small-latest`.
 
 ### Conversation
 

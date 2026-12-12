@@ -277,7 +277,7 @@
       "message": "L’image générée dépasse la taille maximale prise en charge de 20 Mo."
     },
     "invalid_repair_data": {
-      "message": "La réparation du modèle ne contient pas de compte, d'entité configurée et de remplacement valides."
+      "message": "Cette réparation n'est plus valide. Vérifiez les paramètres actuels du modèle."
     },
     "json_parse_error": {
       "message": "Mistral AI a renvoyé des données qui ne correspondent pas à la structure demandée."
@@ -373,17 +373,37 @@
   "issues": {
     "model_deprecated": {
       "fix_flow": {
+        "error": {
+          "invalid_replacement": "Choisissez un autre modèle compatible avec les paramètres actuels et qui n'est pas obsolète."
+        },
         "step": {
           "init": {
             "data": {
               "model": "Modèle de remplacement"
             },
-            "description": "Remplacez **{model}** pour l'entité configurée **{subentry_name}**.",
-            "title": "Remplacer le modèle Mistral obsolète"
+            "description": "Mistral indique le **{deprecation_date}** comme date d'obsolescence de **{model}**. Choisissez un autre modèle pour **{subentry_name}**.",
+            "title": "Remplacer le modèle Mistral"
           }
         }
       },
-      "title": "Un modèle Mistral configuré est obsolète"
+      "title": "Mistral annonce la dépréciation du modèle {model} pour {subentry_name}"
+    },
+    "image_model_deprecated": {
+      "fix_flow": {
+        "error": {
+          "invalid_replacement": "Choisissez un autre modèle compatible avec les paramètres actuels et qui n'est pas obsolète."
+        },
+        "step": {
+          "init": {
+            "data": {
+              "model": "Modèle de remplacement"
+            },
+            "description": "Mistral indique le **{deprecation_date}** comme date d'obsolescence de **{model}**. Choisissez un autre modèle pour l'outil de génération d'images de **{subentry_name}**. Le modèle de données restera inchangé.",
+            "title": "Remplacer le modèle de génération d’images"
+          }
+        }
+      },
+      "title": "Mistral annonce la dépréciation du modèle d’image {model} pour {subentry_name}"
     }
   },
   "selector": {

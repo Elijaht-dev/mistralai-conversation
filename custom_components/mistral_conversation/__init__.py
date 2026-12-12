@@ -46,7 +46,12 @@ from .coordinator import MistralConfigEntry, MistralCoordinator
 PLATFORMS = (Platform.AI_TASK, Platform.CONVERSATION, Platform.STT, Platform.TTS)
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
-_DEPRECATION_ISSUE_PREFIX = "model_deprecated_"
+
+def _model_fields(subentry: ConfigSubentry) -> tuple[str, ...]:
+    """Track AI Task's image tool separately from its data model."""
+    if subentry.subentry_type == SUBENTRY_TYPE_AI_TASK:
+        return (CONF_MODEL, CONF_IMAGE_MODEL)
+    return (CONF_MODEL,)
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -64,17 +69,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: MistralConfigEntry) -> b
         raise
 
     entry.runtime_data = coordinator
-    LOGGER.debug(
-        "Available Mistral models: %s",
-        [model.id for model in coordinator.data or []],
-    )
+    LOGGER.debug("Discovered %d Mistral models", len(coordinator.data or []))
 
     try:
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     except BaseException:
         await coordinator.async_close()
         raise
-    entry.async_on_unload(entry.add_update_listener(_async_update_entry))
+    entry.async_on_unload(
+        entry.add_update_listener(
+            partial(_async_update_entry, frozenset(entry.subentries))
+        )
+    )
     entry.async_on_unload(
         coordinator.async_add_listener(
             partial(_async_update_deprecation_issues, hass, entry)
@@ -96,15 +102,19 @@ async def async_unload_entry(hass: HomeAssistant, entry: MistralConfigEntry) -> 
 async def async_remove_entry(hass: HomeAssistant, entry: MistralConfigEntry) -> None:
     """Remove issues owned by a deleted config entry."""
     for subentry in entry.subentries.values():
-        ir.async_delete_issue(
-            hass,
-            DOMAIN,
-            f"{_DEPRECATION_ISSUE_PREFIX}{subentry.subentry_id}",
-        )
+        for field in _model_fields(subentry):
+            ir.async_delete_issue(
+                hass, DOMAIN, f"{field}_deprecated_{subentry.subentry_id}"
+            )
 
 
-async def _async_update_entry(hass: HomeAssistant, entry: MistralConfigEntry) -> None:
-    """Reload the entry when its configuration changes."""
+async def _async_update_entry(
+    previous_ids: frozenset[str], hass: HomeAssistant, entry: MistralConfigEntry
+) -> None:
+    """Clear obsolete repairs before reloading a changed configuration."""
+    for removed_id in previous_ids.difference(entry.subentries):
+        for field in (CONF_MODEL, CONF_IMAGE_MODEL):
+            ir.async_delete_issue(hass, DOMAIN, f"{field}_deprecated_{removed_id}")
     await hass.config_entries.async_reload(entry.entry_id)
 
 
@@ -113,42 +123,55 @@ def _async_update_deprecation_issues(
     hass: HomeAssistant, entry: MistralConfigEntry
 ) -> None:
     """Create or clear repair issues for deprecated configured models."""
-    coordinator = entry.runtime_data
-
     for subentry in entry.subentries.values():
-        issue_id = f"{_DEPRECATION_ISSUE_PREFIX}{subentry.subentry_id}"
-        configured_model = subentry.data.get(CONF_MODEL)
-        if not isinstance(configured_model, str):
-            ir.async_delete_issue(hass, DOMAIN, issue_id)
-            continue
+        for field in _model_fields(subentry):
+            _async_update_model_issue(hass, entry, subentry, field)
 
-        model, known = coordinator.get_model_info(configured_model)
-        if not known or model.deprecation is None:
-            ir.async_delete_issue(hass, DOMAIN, issue_id)
-            continue
 
-        replacement = model.replacement_model or ""
-        ir.async_create_issue(
-            hass,
-            DOMAIN,
-            issue_id,
-            is_fixable=bool(replacement),
-            is_persistent=False,
-            learn_more_url="https://docs.mistral.ai/getting-started/models/models_overview/",
-            severity=ir.IssueSeverity.WARNING,
-            translation_key="model_deprecated",
-            translation_placeholders={
-                "model": configured_model,
-                "replacement": replacement or "another supported model",
-                "retirement_date": model.deprecation.date().isoformat(),
-                "subentry_name": subentry.title,
-            },
-            data={
-                "entry_id": entry.entry_id,
-                "subentry_id": subentry.subentry_id,
-                "replacement": replacement,
-            },
-        )
+@callback
+def _async_update_model_issue(
+    hass: HomeAssistant, entry: MistralConfigEntry, subentry: ConfigSubentry, field: str
+) -> None:
+    """Identify the exact setting, including when a configured alias matches."""
+    issue_key = f"{field}_deprecated"
+    issue_id = f"{issue_key}_{subentry.subentry_id}"
+    configured = subentry.data.get(field)
+    if not isinstance(configured, str) or not configured:
+        ir.async_delete_issue(hass, DOMAIN, issue_id)
+        return
+
+    model, known = entry.runtime_data.get_model_info(configured)
+    if not known or model.deprecation is None:
+        ir.async_delete_issue(hass, DOMAIN, issue_id)
+        return
+
+    date = model.deprecation.date().isoformat()
+    LOGGER.debug(
+        "Deprecated Mistral model for %s.%s: configured=%.128r resolved=%.128r "
+        "deprecation=%s replacement=%.128r",
+        subentry.subentry_type,
+        field,
+        configured,
+        model.id,
+        date,
+        model.replacement_model,
+    )
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        issue_id,
+        is_fixable=True,
+        is_persistent=False,
+        learn_more_url="https://docs.mistral.ai/models",
+        severity=ir.IssueSeverity.WARNING,
+        translation_key=issue_key,
+        translation_placeholders={"model": configured, "subentry_name": subentry.title},
+        data={
+            "entry_id": entry.entry_id,
+            "subentry_id": subentry.subentry_id,
+            "model": configured,
+        },
+    )
 
 
 def _migrate_subentry_data(data: dict[str, Any]) -> dict[str, Any]:

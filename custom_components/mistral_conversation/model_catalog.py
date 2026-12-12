@@ -1,8 +1,19 @@
 """Curated model choices and endpoint selection, independent of SDK objects."""
 
-from typing import Literal
+from collections.abc import Mapping
+from typing import Any, Literal
 
-from .const import LEGACY_REALTIME_STT_MODEL, REALTIME_STT_MODEL, MistralModel
+from homeassistant.const import CONF_LLM_HASS_API, CONF_MODEL
+
+from .const import (
+    CONF_MAX_TOKENS,
+    CONF_REASONING_EFFORT,
+    LEGACY_REALTIME_STT_MODEL,
+    REALTIME_STT_MODEL,
+    REASONING_EFFORT_NONE,
+    MistralModel,
+)
+from .reasoning import reasoning_error
 
 type TranscriptionMode = Literal["auto", "batch", "realtime"]
 type TranscriptionTransport = Literal["batch", "realtime"]
@@ -37,6 +48,36 @@ _REALTIME_MODELS = frozenset(
         "voxtral-mini-transcribe-realtime-latest",
     }
 )
+
+
+def validate_model_options(
+    model: MistralModel,
+    known: bool,
+    options: Mapping[str, Any],
+) -> dict[str, str]:
+    """Validate options against advertised model capabilities."""
+    errors: dict[str, str] = {}
+    if known and not model.completion_chat:
+        errors[CONF_MODEL] = "model_no_chat"
+    if error := reasoning_error(
+        model, known, options.get(CONF_REASONING_EFFORT, REASONING_EFFORT_NONE)
+    ):
+        errors[CONF_REASONING_EFFORT] = error
+
+    if not known:
+        return errors
+    if options.get(CONF_LLM_HASS_API) and not model.function_calling:
+        errors[CONF_MODEL] = "model_no_tools"
+
+    max_tokens = options.get(CONF_MAX_TOKENS)
+    if (
+        isinstance(max_tokens, int)
+        and model.max_context_length is not None
+        and max_tokens > model.max_context_length
+    ):
+        errors[CONF_MAX_TOKENS] = "max_tokens_context"
+
+    return errors
 
 
 def speech_model_error(

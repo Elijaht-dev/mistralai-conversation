@@ -96,8 +96,9 @@ from .model_catalog import (
     ModelUsage,
     resolve_transcription_transport,
     speech_model_error,
+    validate_model_options,
 )
-from .reasoning import fixed_reasoning_setting, reasoning_error, reasoning_options
+from .reasoning import fixed_reasoning_setting, reasoning_options
 from .transcription import TRANSCRIPTION_LANGUAGES
 
 if TYPE_CHECKING:
@@ -126,36 +127,6 @@ def _connection_error_key(err: BaseException) -> str:
     if error_kind is ApiErrorKind.RATE_LIMIT:
         return "rate_limited"
     return "cannot_connect"
-
-
-def _validate_model_options(
-    model: MistralModel,
-    known: bool,
-    options: dict[str, Any],
-) -> dict[str, str]:
-    """Validate options against advertised model capabilities."""
-    errors: dict[str, str] = {}
-    if known and not model.completion_chat:
-        errors[CONF_MODEL] = "model_no_chat"
-    if error := reasoning_error(
-        model, known, options.get(CONF_REASONING_EFFORT, REASONING_EFFORT_NONE)
-    ):
-        errors[CONF_REASONING_EFFORT] = error
-
-    if not known:
-        return errors
-    if options.get(CONF_LLM_HASS_API) and not model.function_calling:
-        errors[CONF_MODEL] = "model_no_tools"
-
-    max_tokens = options.get(CONF_MAX_TOKENS)
-    if (
-        isinstance(max_tokens, int)
-        and model.max_context_length is not None
-        and max_tokens > model.max_context_length
-    ):
-        errors[CONF_MAX_TOKENS] = "max_tokens_context"
-
-    return errors
 
 
 def _reasoning_selector(
@@ -422,7 +393,7 @@ class ConversationSubentryFlowHandler(ConfigSubentryFlow):
             ):
                 user_input = {**user_input, CONF_REASONING_EFFORT: fixed_setting[1]}
                 suggested = self.options | user_input
-            errors = _validate_model_options(model, known, user_input)
+            errors = validate_model_options(model, known, user_input)
             errors.update(
                 _validate_image_model(coordinator, self._subentry_type, user_input)
             )

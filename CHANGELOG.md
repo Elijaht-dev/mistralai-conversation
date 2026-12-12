@@ -5,6 +5,23 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-13
+
+### Fixed
+
+- Show the affected model and entity in Home Assistant repair warnings
+  and identify the setting in debug logs (#119).
+- Open the replacement form even when Mistral provides no suggestion.
+  Check compatibility with saved settings before applying a change.
+- Track the AI Task image model separately from its data model and clear
+  obsolete warnings when an entity is removed.
+
+### Changed
+
+- Update to Mistral SDK 3.11.0, Home Assistant 2026.11.3 test fixtures,
+  Hassil 3.13.0, Home Assistant Intents 2026.11.25 and Ruff 0.17.6.
+  Preserve cached-token tracing with the SDK's typed usage details.
+
 ## [1.2.0] - 2026-11-18
 
 ### Added

@@ -223,6 +223,7 @@ async def test_new_conversations_send_changed_prompt_and_tools(
         ({}, None),
         ({"prompt_tokens_details": None}, None),
         ({"prompt_tokens_details": {}}, None),
+        ({"prompt_tokens_details": {"audio_tokens": 64}}, None),
         ({"prompt_tokens_details": "invalid"}, None),
         ({"prompt_tokens_details": []}, None),
         ({"prompt_tokens_details": {"cached_tokens": -1}}, None),

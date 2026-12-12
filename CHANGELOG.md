@@ -3,14 +3,18 @@
 Release history follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased] - 1.3.0
+## [Unreleased]
+
+## [1.3.0] - 2026-12-13
 
 ### Fixed
 
-- Identify the model and entity in deprecation warnings (#119). Log the
-  affected setting instead of the full model list. Open the repair
-  correctly even when Mistral supplies no replacement. Check compatibility
-  before saving and handle the AI Task image tool independently.
+- Show the affected model and entity in Home Assistant repair warnings
+  and identify the setting in debug logs (#119).
+- Open the replacement form even when Mistral provides no suggestion.
+  Check compatibility with saved settings before applying a change.
+- Track the AI Task image model separately from its data model and clear
+  obsolete warnings when an entity is removed.
 
 ### Changed
 

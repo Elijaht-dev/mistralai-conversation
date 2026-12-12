@@ -218,7 +218,7 @@ checksum-verified libjpeg-turbo 3.2.1. Setup and commands are in
 
 ## Recorded validation
 
-### Unreleased 1.3.0 candidate
+### Version 1.3.0 validation
 
 On 2026-12-12, the candidate passed Ruff formatting and lint, strict mypy on
 the primary baseline, dependency checks, English/French translation parity
@@ -242,8 +242,35 @@ A separate read-only model discovery check and local SDK replay confirmed
 that only `voxtral-mini-latest` carried a deprecation date among the three
 IDs in #119 for the account checked. The public model list also included
 `mistral-medium-latest` among deprecated models. Repairs follow the API.
-The candidate still requires installation and the full release smoke test
-on a real instance, plus public HACS and Hassfest CI.
+
+On 2026-12-13, a native backup and verified rollback files preceded
+installation on Home Assistant 2026.12.2. After a full restart, all 27
+installed files matched the Git archive. A temporary Batch STT entity
+using `voxtral-mini-latest` produced the expected repair. The form rejected
+a chat model and accepted the suggested replacement. The warning cleared
+and the language and transcription mode stayed unchanged.
+
+The following real-provider checks passed:
+
+- Fresh Conversation, follow-ups after one and two local intents, a read-only
+  date/time tool request, structured AI Task and all three evaluation question
+  types, including PNG and PDF inputs.
+- Batch and Realtime STT in all three language modes, plus Realtime
+  cancellation and recovery.
+- Standard and Realtime TTS using the saved voice, audio retrieval and decoding,
+  early download closure and recovery, and native Assist streaming.
+- Text-only and reference-image generation and HA media retrieval. A separate
+  synthetic Files API probe verified download, deletion and failed retrieval
+  after deletion. URL-only downloads have no provider deletion mechanism.
+- Three separate conversations reported 0, 5,248 and 5,248 cached input tokens
+  out of 5,343 per request. Reuse depends on the provider and the request.
+
+Temporary entities, pipelines and generated test images were removed.
+The saved account settings and pipelines matched the pre-test snapshots.
+A final configuration check and restart cleared test logging. All files still
+matched, and the observed integration logs contained no warnings, errors or
+blocking-call reports.
+Physical microphones, speakers and satellites were not tested.
 
 ### Version 1.2.0 validation
 

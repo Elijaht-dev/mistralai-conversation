@@ -21,6 +21,9 @@ DEFAULT_AI_TASK_NAME: Final = "Mistral AI task"
 DEFAULT_STT_NAME: Final = "Mistral speech-to-text"
 DEFAULT_TTS_NAME: Final = "Mistral text-to-speech"
 DEFAULT_MODEL: Final = "mistral-small-latest"
+MISTRAL_5_NANO: Final = "mistral-5-nano"
+MISTRAL_5_FLASH: Final = "mistral-5-flash"
+MISTRAL_5_TEMPERATURE: Final = 1.0
 DEFAULT_IMAGE_MODEL: Final = "mistral-medium-latest"
 DEFAULT_NEW_IMAGE_MODEL: Final = "mistral-large-4"
 # Keep this fallback for saved STT subentries without a model and legacy migrations.
@@ -54,6 +57,7 @@ type ReasoningEffort = Literal[
     "medium",
     "high",
     "xhigh",
+    "max",
 ]
 
 REASONING_EFFORT_NONE: Final[ReasoningEffort] = "none"
@@ -64,6 +68,7 @@ REASONING_EFFORTS: Final[tuple[ReasoningEffort, ...]] = (
     "medium",
     "high",
     "xhigh",
+    "max",
 )
 
 type ReasoningSetting = ReasoningEffort | Literal["auto"]
@@ -95,8 +100,19 @@ DEFAULT_AI_TASK_OPTIONS = {
     CONF_SAFE_PROMPT: False,
     CONF_TEMPERATURE: DEFAULT_TEMPERATURE,
 }
+# Keep legacy defaults above for migration and incomplete saved subentries.
+_NEW_CHAT_OPTIONS = {
+    CONF_MODEL: MISTRAL_5_NANO,
+    CONF_REASONING_EFFORT: "low",
+    CONF_TEMPERATURE: MISTRAL_5_TEMPERATURE,
+}
+DEFAULT_NEW_CONVERSATION_OPTIONS = {
+    **DEFAULT_CONVERSATION_OPTIONS,
+    **_NEW_CHAT_OPTIONS,
+}
 DEFAULT_NEW_AI_TASK_OPTIONS = {
     **DEFAULT_AI_TASK_OPTIONS,
+    **_NEW_CHAT_OPTIONS,
     CONF_IMAGE_MODEL: DEFAULT_NEW_IMAGE_MODEL,
 }
 

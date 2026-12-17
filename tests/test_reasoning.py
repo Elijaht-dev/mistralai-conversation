@@ -17,6 +17,7 @@ from mistralai.client import Mistral
 
 from custom_components.mistral_conversation.const import (
     CONF_REASONING_EFFORT,
+    CONF_TEMPERATURE,
     DOMAIN,
     SUBENTRY_TYPE_AI_TASK,
     SUBENTRY_TYPE_CONVERSATION,
@@ -55,6 +56,15 @@ def model() -> MistralModel:
         ("ministral-14b-latest", "auto", None),
         ("custom-model", "auto", None),
         ("custom-model", "xhigh", "xhigh"),
+        ("ft:mistral-5-nano:custom", "none", None),
+        ("mistral-5-nano", "low", "low"),
+        ("mistral-5-0-nano", "auto", None),
+        ("mistral-5-flash", "high", "high"),
+        ("mistral-5-0-flash", "max", "max"),
+        ("mistral-5-nano", "none", "model_reasoning_effort"),
+        ("mistral-5-flash", "medium", "model_reasoning_effort"),
+        ("mistral-5-0-nano", "xhigh", "model_reasoning_effort"),
+        ("mistral-5-0-flash", "minimal", "model_reasoning_effort"),
         ("reasoning-model", "low", "low"),
         ("ft:mistral-small-2603:custom", "low", "low"),
         ("mistral-small-latest", "auto", None),
@@ -97,6 +107,7 @@ async def test_reasoning_request_body(
         data={
             **subentry.data,
             CONF_MODEL: model_id,
+            CONF_TEMPERATURE: 1.0 if model_id.startswith("mistral-5-") else 0.2,
             CONF_REASONING_EFFORT: effort,
         },
     )
@@ -106,6 +117,12 @@ async def test_reasoning_request_body(
         [
             model,
             MistralModel(id="reasoning-model", reasoning=True),
+            MistralModel(
+                id="mistral-5-nano", aliases=("mistral-5-0-nano",), reasoning=True
+            ),
+            MistralModel(
+                id="mistral-5-flash", aliases=("mistral-5-0-flash",), reasoning=True
+            ),
             MistralModel(
                 id="mistral-small-2603",
                 aliases=("mistral-small-latest", "magistral-small-latest"),
@@ -189,4 +206,38 @@ async def test_reasoning_request_body(
         mock_provider.chat.stream_async.assert_awaited_once()
         assert len(bodies) == 1
         assert bodies[0]["model"] == model_id
+        assert bodies[0]["temperature"] == subentry.data[CONF_TEMPERATURE]
     assert subentry.data[CONF_REASONING_EFFORT] == effort
+
+
+@pytest.mark.parametrize("model_id", ["mistral-5-0-nano", "mistral-5-flash"])
+async def test_mistral_5_rejects_saved_temperature_before_request(
+    hass, mock_config_entry, mock_provider, model_id
+):
+    """A manually configured preview ID must not send an invalid temperature."""
+    entry = next(
+        s
+        for s in mock_config_entry.subentries.values()
+        if s.subentry_type == SUBENTRY_TYPE_AI_TASK
+    )
+    hass.config_entries.async_update_subentry(
+        mock_config_entry,
+        entry,
+        data={
+            **entry.data,
+            CONF_MODEL: model_id,
+            CONF_REASONING_EFFORT: "auto",
+            CONF_TEMPERATURE: 0.95,
+        },
+    )
+    assert await async_setup_component(hass, DOMAIN, {})
+    await hass.async_block_till_done()
+    with pytest.raises(HomeAssistantError) as raised:
+        await ai_task.async_generate_data(
+            hass,
+            task_name="Greeting",
+            entity_id="ai_task.mistral_ai_task",
+            instructions="Say hello",
+        )
+    assert raised.value.translation_key == "model_temperature"
+    mock_provider.chat.stream_async.assert_not_awaited()

@@ -8,12 +8,15 @@ from homeassistant.const import CONF_LLM_HASS_API, CONF_MODEL
 from .const import (
     CONF_MAX_TOKENS,
     CONF_REASONING_EFFORT,
+    CONF_TEMPERATURE,
     LEGACY_REALTIME_STT_MODEL,
+    MISTRAL_5_FLASH,
+    MISTRAL_5_NANO,
     REALTIME_STT_MODEL,
     REASONING_EFFORT_NONE,
     MistralModel,
 )
-from .reasoning import reasoning_error
+from .reasoning import invalid_temperature, reasoning_error
 
 type TranscriptionMode = Literal["auto", "batch", "realtime"]
 type TranscriptionTransport = Literal["batch", "realtime"]
@@ -22,6 +25,8 @@ type ModelUsage = Literal["chat", "image", "stt", "tts"]
 
 MODEL_PRESETS: dict[ModelUsage, tuple[tuple[str, str], ...]] = {
     "chat": (
+        (MISTRAL_5_NANO, "Mistral 5 Nano (Preview)"),
+        (MISTRAL_5_FLASH, "Mistral 5 Flash (Preview)"),
         ("mistral-small-latest", "Mistral Small 4"),
         ("mistral-large-4", "Mistral Large 4"),
         ("ministral-3b-2512", "Ministral 3 3B"),
@@ -63,6 +68,8 @@ def validate_model_options(
         model, known, options.get(CONF_REASONING_EFFORT, REASONING_EFFORT_NONE)
     ):
         errors[CONF_REASONING_EFFORT] = error
+    if invalid_temperature(model, options.get(CONF_TEMPERATURE)):
+        errors[CONF_TEMPERATURE] = "model_temperature"
 
     if not known:
         return errors

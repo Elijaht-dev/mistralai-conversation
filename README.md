@@ -77,15 +77,23 @@ capability checks, aliases and model-retirement repairs.
 
 | New entity or setting | Default model |
 | --- | --- |
-| Conversation | `mistral-small-latest` |
-| AI Task data | `mistral-small-latest` |
+| Conversation | `mistral-5-nano` |
+| AI Task data | `mistral-5-nano` |
 | AI Task image tool | `mistral-large-4` |
 | STT | `voxtral-mini-transcribe-realtime-3-0` |
 | TTS | `voxtral-mini-tts-3-0` |
 
-Conversation and AI Task data offer Small 4, Large 4 and Ministral 3 in 3B, 8B
-and 14B sizes. The image-tool menu offers Large 4 and Small 4. The STT menu
+Conversation and AI Task data offer [Mistral 5 Nano and Flash](https://mistral.ai/news/mistral-5/)
+in public preview, Small 4, Large 4 and Ministral 3 in 3B, 8B and 14B sizes.
+The image-tool menu offers Large 4 and Small 4. The STT menu
 offers Realtime 3, Mini Transcribe 3 and Small Transcribe 3.
+
+New Conversation and AI Task data entities use Nano with **Low** reasoning
+and temperature **1**. When switching an existing entity to Nano or Flash,
+set temperature to **1** and choose **Automatic**, **Low**, **High** or
+**Maximum** reasoning. Both models reject **Disabled**. Existing entities
+keep their settings. To return to the previous defaults, select
+`mistral-small-latest`, **Disabled** and temperature **0.2**.
 
 Known incompatible capabilities are rejected locally. Unknown custom models
 remain configurable; Mistral determines whether their requests are supported.
@@ -116,7 +124,7 @@ and Conversation model can stay on `mistral-small-latest`.
 | Home Assistant APIs | Tools exposed to the model; clear for chat-only use |
 | Maximum response tokens | Output limit |
 | Temperature | Variation control from 0 to 1 |
-| Reasoning | Automatic, Disabled, Enabled, or a fixed model state |
+| Reasoning | Automatic, Disabled, a supported effort level, or a fixed model state |
 | Mistral safety prompt | Enable Mistral's provider-side safety prompt |
 
 The built-in Assist API is enabled by default. Home Assistant controls which
@@ -158,6 +166,8 @@ for provider behavior and billing.
 
 AI Task supports plain text and structured data using native JSON-schema
 output. Compatible models also accept image and PDF attachments.
+For visual details such as color, send the original image directly. Nano and
+Flash read text in a test PDF but missed the color of an embedded image.
 
 #### Evaluate questions
 

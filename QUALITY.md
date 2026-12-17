@@ -50,6 +50,11 @@ language choices, model selections, modes and subentry IDs are preserved.
   and fine-tuned IDs remain configurable.
 - Exact model IDs take precedence over aliases. Documented model-specific
   reasoning rules are shared by configuration and runtime.
+- New Conversation and AI Task data entities use Mistral 5 Nano with low
+  reasoning and temperature 1. Legacy migrations and missing settings keep
+  the previous Small defaults. Nano and Flash, including their 5.0 IDs,
+  require temperature 1 and accept automatic, low, high or maximum reasoning.
+  Configuration, repair and request validation reject incompatible settings.
 - Repairs use discovery metadata for each configured model, including the
   independent AI Task image tool. The SDK deprecation date is distinct from
   retirement. Only explicit confirmation changes a setting. Known replacements
@@ -217,6 +222,28 @@ checksum-verified libjpeg-turbo 3.2.1. Setup and commands are in
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Recorded validation
+
+### Version 1.4.0 validation
+
+Local tests passed on Python 3.14.7 with SDK 3.11.0. HA 2026.11.3 passed
+768 tests with 91.82% branch coverage. HA 2026.10.4 and 2026.7.4 each
+passed 725 tests with 88.12% and 88.23% branch coverage respectively.
+Both older baselines skipped 43 evaluation tests that require HA 2026.11.
+
+On 2026-12-17, local HA 2026.11.3 fixtures and SDK 3.11.0 processed real
+Mistral responses relayed through SSH. With low reasoning and temperature 1,
+both models passed French chat, a synthetic read-only tool round trip, a
+follow-up, structured data, evaluation, PNG color recognition and extraction
+of a numeric code from a PDF. Both missed the color of an image inside a PDF.
+Version 1.3.0 with Small 4 also missed the embedded color and passed the
+standalone PNG and PDF text checks. The relay buffered the event stream,
+so these checks do not measure live streaming latency.
+
+A native backup and verified rollback files preceded installation on
+HA 2026.12.2. After a configuration check and a full restart, all 27 runtime
+files matched the candidate and saved settings were unchanged. A synthetic
+Files API check confirmed retrieval, deletion and failed retrieval after
+deletion. See the release PR for the remaining live checks.
 
 ### Version 1.3.0 validation
 

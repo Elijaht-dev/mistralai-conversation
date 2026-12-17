@@ -5,6 +5,15 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-17
+
+### Changed
+
+- Offer Mistral 5 Nano and Flash in Conversation and AI Task data settings.
+  New entities default to Nano with low reasoning and temperature 1.
+  Check both settings before sending requests. Existing entities keep their
+  saved models and options.
+
 ## [1.3.0] - 2026-12-13
 
 ### Fixed

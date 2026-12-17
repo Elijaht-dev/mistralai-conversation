@@ -95,7 +95,7 @@ from .const import (
 )
 from .coordinator import MistralConfigEntry, MistralCoordinator
 from .errors import api_error_message, classify_api_error
-from .reasoning import reasoning_error
+from .reasoning import invalid_temperature, reasoning_error
 from .tool_calls import ToolCallAccumulator, ToolCallDecodeError
 
 if TYPE_CHECKING:
@@ -732,6 +732,13 @@ class MistralBaseEntity(CoordinatorEntity[MistralCoordinator]):
             reasoning_effort,
             attachments,
         )
+
+        if invalid_temperature(model_info, options[CONF_TEMPERATURE]):
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="model_temperature",
+                translation_placeholders={"model": self.model},
+            )
 
         max_tokens = cast(int, options[CONF_MAX_TOKENS])
         if (

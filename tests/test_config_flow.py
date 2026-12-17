@@ -38,6 +38,7 @@ from custom_components.mistral_conversation.const import (
     DEFAULT_CONVERSATION_OPTIONS,
     DEFAULT_IMAGE_MODEL,
     DEFAULT_NEW_AI_TASK_OPTIONS,
+    DEFAULT_NEW_CONVERSATION_OPTIONS,
     DEFAULT_NEW_IMAGE_MODEL,
     DEFAULT_NEW_STT_OPTIONS,
     DEFAULT_STT_MODEL,
@@ -87,7 +88,7 @@ async def test_user_form_and_create_entry(
     assert result["subentries"] == [
         {
             "subentry_type": SUBENTRY_TYPE_CONVERSATION,
-            "data": DEFAULT_CONVERSATION_OPTIONS,
+            "data": DEFAULT_NEW_CONVERSATION_OPTIONS,
             "title": DEFAULT_CONVERSATION_NAME,
             "unique_id": None,
         },
@@ -104,6 +105,10 @@ async def test_user_form_and_create_entry(
             "unique_id": None,
         },
     ]
+    for subentry in result["subentries"][:2]:
+        assert subentry["data"][CONF_MODEL] == "mistral-5-nano"
+        assert subentry["data"][CONF_REASONING_EFFORT] == "low"
+        assert subentry["data"][CONF_TEMPERATURE] == 1
     validate.assert_awaited_once_with(hass, "new-key")
     mock_setup_entry.assert_awaited_once()
 
@@ -941,7 +946,8 @@ async def test_realtime_tts_flow_rejects_normalization_and_known_offline_model(
 @pytest.mark.parametrize(
     ("surface", "field", "expected"),
     [
-        (SUBENTRY_TYPE_CONVERSATION, CONF_MODEL, "mistral-small-latest"),
+        (SUBENTRY_TYPE_CONVERSATION, CONF_MODEL, "mistral-5-nano"),
+        (SUBENTRY_TYPE_AI_TASK, CONF_MODEL, "mistral-5-nano"),
         (SUBENTRY_TYPE_AI_TASK, CONF_IMAGE_MODEL, "mistral-large-4"),
         (SUBENTRY_TYPE_STT, CONF_MODEL, REALTIME_STT_MODEL),
         (SUBENTRY_TYPE_TTS, CONF_MODEL, "voxtral-mini-tts-3-0"),
@@ -970,6 +976,51 @@ async def test_model_presets_keep_custom_input_and_new_defaults(
         if getattr(marker, "schema", None) == field
     )
     assert marker.default() == expected
+    if expected == "mistral-5-nano":
+        assert {"mistral-5-flash", "mistral-small-latest"} <= {
+            option["value"] for option in options
+        }
+        data = result["data_schema"]({})
+        assert data[CONF_TEMPERATURE] == 1
+        assert data[CONF_REASONING_EFFORT] == "low"
+
+
+@pytest.mark.parametrize("surface", [SUBENTRY_TYPE_CONVERSATION, SUBENTRY_TYPE_AI_TASK])
+async def test_switch_to_flash_requires_compatible_settings(
+    hass, mock_config_entry, mock_init_component, surface
+):
+    """Keep saved Small settings intact until the user corrects both fields."""
+    mock_config_entry.runtime_data.async_set_updated_data(
+        [MistralModel(id="mistral-5-flash", function_calling=True, reasoning=True)]
+    )
+    entry = next(
+        s for s in mock_config_entry.subentries.values() if s.subentry_type == surface
+    )
+    original = dict(entry.data)
+    result = await mock_config_entry.start_subentry_reconfigure_flow(
+        hass, entry.subentry_id
+    )
+    data = {**original, CONF_NAME: entry.title, CONF_MODEL: "mistral-5-flash"}
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], data
+    )
+    assert result["errors"] == {
+        CONF_TEMPERATURE: "model_temperature",
+        CONF_REASONING_EFFORT: "model_reasoning_effort",
+    }
+    assert entry.data == original
+    assert result["data_schema"].schema[CONF_REASONING_EFFORT].config["options"] == [
+        "auto",
+        "low",
+        "high",
+        "max",
+    ]
+    data.update({CONF_TEMPERATURE: 1.0, CONF_REASONING_EFFORT: "low"})
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], data
+    )
+    assert result["reason"] == "reconfigure_successful"
+    assert entry.data[CONF_MODEL] == "mistral-5-flash"
 
 
 @pytest.mark.parametrize("surface", [SUBENTRY_TYPE_STT, SUBENTRY_TYPE_TTS])

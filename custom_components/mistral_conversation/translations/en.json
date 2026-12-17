@@ -55,6 +55,7 @@
         "max_tokens_context": "Maximum response tokens cannot exceed this model's {max_context_length}-token context window.",
         "model_no_reasoning": "The selected model does not advertise reasoning support.",
         "model_reasoning_effort": "This model does not support this setting. Review the Reasoning field before saving.",
+        "model_temperature": "Set the temperature to 1 for Mistral 5 Nano and Flash.",
         "model_no_tools": "The selected model does not advertise function-calling support.",
         "model_no_chat": "The selected model does not support chat."
       },
@@ -98,6 +99,7 @@
         "max_tokens_context": "Maximum response tokens cannot exceed this model's {max_context_length}-token context window.",
         "model_no_reasoning": "The selected model does not advertise reasoning support.",
         "model_reasoning_effort": "This model does not support this setting. Review the Reasoning field before saving.",
+        "model_temperature": "Set the temperature to 1 for Mistral 5 Nano and Flash.",
         "model_no_tools": "The selected model does not advertise function-calling support. Clear Home Assistant APIs or choose another model.",
         "model_no_chat": "The selected model does not support chat."
       },
@@ -291,6 +293,9 @@
     "model_no_documents": {
       "message": "The model {model} does not advertise PDF document support."
     },
+    "model_temperature": {
+      "message": "The model {model} requires a temperature of 1. Reconfigure the entity to update this setting."
+    },
     "model_reasoning_effort": {
       "message": "The model {model} does not accept reasoning effort {effort}. Reconfigure the entity and review the Reasoning field."
     },
@@ -410,7 +415,8 @@
     "reasoning_effort": {
       "options": {
         "auto": "Automatic",
-        "high": "Enabled",
+        "high": "High",
+        "max": "Maximum",
         "low": "Low",
         "medium": "Medium",
         "minimal": "Minimal",

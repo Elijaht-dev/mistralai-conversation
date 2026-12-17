@@ -162,7 +162,7 @@ async def test_reconfigure_reasoning_choices(
     "subentry_type", [SUBENTRY_TYPE_CONVERSATION, SUBENTRY_TYPE_AI_TASK]
 )
 @pytest.mark.parametrize(
-    "model", [MistralModel(id="mistral-small-latest", function_calling=True)]
+    "model", [MistralModel(id="mistral-5-nano", function_calling=True)]
 )
 async def test_creation_keeps_dropdown_for_fixed_default(
     hass: HomeAssistant,
@@ -183,7 +183,7 @@ async def test_creation_keeps_dropdown_for_fixed_default(
         if key.schema == CONF_REASONING_EFFORT
     )
     assert selector.selector_type == "select"
-    assert selector.config["options"] == ["auto", "none", "high"]
+    assert selector.config["options"] == ["auto", "none"]
 
 
 async def test_model_change_revalidates_reasoning(
@@ -196,7 +196,7 @@ async def test_model_change_revalidates_reasoning(
         (mock_config_entry.entry_id, SUBENTRY_TYPE_CONVERSATION),
         context={"source": config_entries.SOURCE_USER},
     )
-    # Small's initial list omits xhigh, but a custom model can still accept it.
+    # Nano's initial list omits xhigh, but a custom model can still accept it.
     result = await hass.config_entries.subentries.async_configure(
         result["flow_id"],
         {
@@ -301,7 +301,7 @@ async def test_changed_reasoning_control_saves_once(
             if key.schema == CONF_REASONING_EFFORT
         )
         assert selector.selector_type == "select"
-        assert selector.config["options"] == ["auto", "none", "high"]
+        assert selector.config["options"] == ["auto", "low", "high", "max"]
     else:
         result = await mock_config_entry.start_subentry_reconfigure_flow(
             hass, subentry.subentry_id

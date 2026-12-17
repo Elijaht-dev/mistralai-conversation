@@ -228,7 +228,7 @@ async def test_remove_entry_clears_deprecation_issue(
 
 
 @pytest.mark.parametrize(
-    "effort", ["auto", "none", "minimal", "low", "medium", "high", "xhigh"]
+    "effort", ["auto", "none", "minimal", "low", "medium", "high", "xhigh", "max"]
 )
 async def test_migration_preserves_reasoning_selection(
     hass: HomeAssistant,
@@ -312,6 +312,7 @@ async def test_migration_normalizes_preview_data(
     assert chat_only.data[CONF_REASONING_EFFORT] == "none"
     assert chat_only.data[CONF_SAFE_PROMPT] is False
     assert legacy.data[CONF_LLM_HASS_API] == ["assist"]
+    assert legacy.data[CONF_MODEL] == "mistral-small-latest"
     ai_task_entry = next(
         subentry
         for subentry in entry.subentries.values()
@@ -326,6 +327,7 @@ async def test_migration_normalizes_preview_data(
         **DEFAULT_AI_TASK_OPTIONS,
         CONF_IMAGE_MODEL: DEFAULT_IMAGE_MODEL,
     }
+    assert ai_task_entry.data[CONF_MODEL] == "mistral-small-latest"
     assert stt_entry.data == DEFAULT_STT_OPTIONS
 
 

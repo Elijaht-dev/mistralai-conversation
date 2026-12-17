@@ -55,6 +55,7 @@
         "max_tokens_context": "Le nombre maximal de jetons de réponse ne peut pas dépasser la fenêtre de contexte de {max_context_length} jetons de ce modèle.",
         "model_no_reasoning": "Le modèle sélectionné n'indique pas prendre en charge le raisonnement.",
         "model_reasoning_effort": "Ce modèle ne prend pas en charge ce réglage. Vérifiez le champ Raisonnement avant d’enregistrer.",
+        "model_temperature": "Réglez la température sur 1 pour Mistral 5 Nano et Flash.",
         "model_no_tools": "Le modèle sélectionné n'indique pas prendre en charge les appels de fonction.",
         "model_no_chat": "Le modèle sélectionné ne prend pas en charge les conversations."
       },
@@ -98,6 +99,7 @@
         "max_tokens_context": "Le nombre maximal de jetons de réponse ne peut pas dépasser la fenêtre de contexte de {max_context_length} jetons de ce modèle.",
         "model_no_reasoning": "Le modèle sélectionné n'indique pas prendre en charge le raisonnement.",
         "model_reasoning_effort": "Ce modèle ne prend pas en charge ce réglage. Vérifiez le champ Raisonnement avant d’enregistrer.",
+        "model_temperature": "Réglez la température sur 1 pour Mistral 5 Nano et Flash.",
         "model_no_tools": "Le modèle sélectionné n'indique pas prendre en charge les appels de fonction. Désélectionnez les API Home Assistant ou choisissez un autre modèle.",
         "model_no_chat": "Le modèle sélectionné ne prend pas en charge les conversations."
       },
@@ -291,6 +293,9 @@
     "model_no_documents": {
       "message": "Le modèle {model} n'indique pas prendre en charge les documents PDF."
     },
+    "model_temperature": {
+      "message": "Le modèle {model} exige une température de 1. Reconfigurez l’entité pour corriger ce réglage."
+    },
     "model_reasoning_effort": {
       "message": "Le modèle {model} n’accepte pas l’effort de raisonnement {effort}. Reconfigurez l’entité et vérifiez le champ Raisonnement."
     },
@@ -410,7 +415,8 @@
     "reasoning_effort": {
       "options": {
         "auto": "Automatique",
-        "high": "Activé",
+        "high": "Élevé",
+        "max": "Maximal",
         "low": "Faible",
         "medium": "Moyen",
         "minimal": "Minimal",

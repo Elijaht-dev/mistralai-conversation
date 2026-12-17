@@ -59,11 +59,11 @@ from .const import (
     CONF_VOICE_ID,
     DEFAULT_AI_TASK_NAME,
     DEFAULT_CONVERSATION_NAME,
-    DEFAULT_CONVERSATION_OPTIONS,
     DEFAULT_IMAGE_MODEL,
     DEFAULT_MAX_TOKENS,
     DEFAULT_MODEL,
     DEFAULT_NEW_AI_TASK_OPTIONS,
+    DEFAULT_NEW_CONVERSATION_OPTIONS,
     DEFAULT_NEW_STT_OPTIONS,
     DEFAULT_STT_MODEL,
     DEFAULT_STT_NAME,
@@ -98,7 +98,7 @@ from .model_catalog import (
     speech_model_error,
     validate_model_options,
 )
-from .reasoning import fixed_reasoning_setting, reasoning_options
+from .reasoning import fixed_reasoning_setting, is_mistral_5, reasoning_options
 from .transcription import TRANSCRIPTION_LANGUAGES
 
 if TYPE_CHECKING:
@@ -152,7 +152,11 @@ def _reasoning_selector(
     return (
         SelectSelector(
             SelectSelectorConfig(
-                options=[REASONING_MODEL_DEFAULT, REASONING_EFFORT_NONE, "high"],
+                options=(
+                    list(reasoning_options(model, known))
+                    if is_mistral_5(model)
+                    else [REASONING_MODEL_DEFAULT, REASONING_EFFORT_NONE, "high"]
+                ),
                 # Preserve custom-model efforts and show older saved values
                 # without promoting unsupported SDK efforts in the list.
                 custom_value=True,
@@ -261,7 +265,7 @@ class MistralConfigFlow(ConfigFlow, domain=DOMAIN):
                     subentries=[
                         {
                             "subentry_type": SUBENTRY_TYPE_CONVERSATION,
-                            "data": DEFAULT_CONVERSATION_OPTIONS,
+                            "data": DEFAULT_NEW_CONVERSATION_OPTIONS,
                             "title": DEFAULT_CONVERSATION_NAME,
                             "unique_id": None,
                         },
@@ -355,7 +359,7 @@ class ConversationSubentryFlowHandler(ConfigSubentryFlow):
         self.options = (
             DEFAULT_NEW_AI_TASK_OPTIONS.copy()
             if self._subentry_type == SUBENTRY_TYPE_AI_TASK
-            else DEFAULT_CONVERSATION_OPTIONS.copy()
+            else DEFAULT_NEW_CONVERSATION_OPTIONS.copy()
         )
         return await self.async_step_init(user_input)
 

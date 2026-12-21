@@ -7,7 +7,7 @@ from types import MappingProxyType
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry, ConfigSubentry
-from homeassistant.const import CONF_LLM_HASS_API, CONF_MODEL, Platform
+from homeassistant.const import CONF_LLM_HASS_API, CONF_MODEL, CONF_REGION, Platform
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import issue_registry as ir
@@ -28,6 +28,7 @@ from .const import (
     DEFAULT_AI_TASK_OPTIONS,
     DEFAULT_CONVERSATION_OPTIONS,
     DEFAULT_IMAGE_MODEL,
+    DEFAULT_REGION,
     DEFAULT_STT_MODEL,
     DEFAULT_STT_NAME,
     DEFAULT_STT_OPTIONS,
@@ -136,7 +137,14 @@ def _async_update_model_issue(
     issue_key = f"{field}_deprecated"
     issue_id = f"{issue_key}_{subentry.subentry_id}"
     configured = subentry.data.get(field)
-    if not isinstance(configured, str) or not configured:
+    if (
+        not isinstance(configured, str)
+        or not configured
+        or (
+            field == CONF_IMAGE_MODEL
+            and not entry.runtime_data.supports_image_generation
+        )
+    ):
         ir.async_delete_issue(hass, DOMAIN, issue_id)
         return
 
@@ -296,12 +304,19 @@ async def async_migrate_entry(
         (5, _migrate_model_defaults),
         (6, _migrate_synthesis_mode),
         (7, _migrate_transcription_language),
+        (8, _migrate_region),
     ):
         if entry.minor_version < minor_version:
             migrate(hass, entry)
             hass.config_entries.async_update_entry(entry, minor_version=minor_version)
 
     return True
+
+
+def _migrate_region(hass: HomeAssistant, entry: MistralConfigEntry) -> None:
+    """Keep the original global endpoint for accounts without a region."""
+    data = {CONF_REGION: DEFAULT_REGION, **entry.data}
+    hass.config_entries.async_update_entry(entry, data=data)
 
 
 def _migrate_transcription_language(

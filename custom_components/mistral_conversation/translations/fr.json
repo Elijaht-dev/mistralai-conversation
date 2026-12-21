@@ -4,7 +4,7 @@
     "abort": {
       "already_configured": "Une entrée Mistral AI utilise déjà cette clé API.",
       "reauth_successful": "La réauthentification a réussi.",
-      "reconfigure_successful": "La clé API Mistral AI a été mise à jour."
+      "reconfigure_successful": "Les paramètres du compte Mistral AI ont été mis à jour."
     },
     "error": {
       "cannot_connect": "Impossible de se connecter à Mistral AI.",
@@ -28,8 +28,22 @@
         "data": {
           "api_key": "Nouvelle clé API"
         },
-        "description": "Toutes les entités de cette entrée utiliseront la nouvelle clé. Si vous changez de compte Mistral, vérifiez que vos modèles et vos voix sont disponibles sur le nouveau compte.",
-        "title": "Changer la clé API Mistral AI"
+        "description": "Ces réglages s’appliquent à toutes les entités de ce compte.",
+        "title": "Modifier le compte Mistral AI",
+        "data_description": {
+          "api_key": "Laissez ce champ vide pour conserver la clé actuelle."
+        },
+        "sections": {
+          "advanced": {
+            "name": "Options avancées",
+            "data": {
+              "region": "Zone de traitement"
+            },
+            "data_description": {
+              "region": "Hors Global, le tarif d’inférence augmente de 10 %. Certains modèles et la génération d’images sont indisponibles."
+            }
+          }
+        }
       },
       "user": {
         "data": {
@@ -39,7 +53,18 @@
           "api_key": "Votre clé API Mistral AI. Elle est conservée dans le stockage des entrées de configuration de Home Assistant."
         },
         "description": "Saisissez une clé API Mistral AI. Vous pouvez en créer une dans la [console Mistral]({api_key_url}).",
-        "title": "Connecter Mistral AI"
+        "title": "Connecter Mistral AI",
+        "sections": {
+          "advanced": {
+            "name": "Options avancées",
+            "data": {
+              "region": "Zone de traitement"
+            },
+            "data_description": {
+              "region": "Hors Global, le tarif d’inférence augmente de 10 %. Certains modèles et la génération d’images sont indisponibles."
+            }
+          }
+        }
       }
     }
   },
@@ -373,6 +398,9 @@
     },
     "tts_format_unsupported": {
       "message": "Le modèle {model} ne prend pas en charge le format audio {format}."
+    },
+    "invalid_region": {
+      "message": "Zone de traitement invalide. Reconfigurez le compte Mistral AI dans les options avancées."
     }
   },
   "issues": {
@@ -412,6 +440,13 @@
     }
   },
   "selector": {
+    "region": {
+      "options": {
+        "global": "Global",
+        "eu": "Union européenne (×1,1)",
+        "us": "États-Unis (×1,1)"
+      }
+    },
     "reasoning_effort": {
       "options": {
         "auto": "Automatique",

@@ -22,8 +22,10 @@ from homeassistant.const import (
     CONF_MODEL,
     CONF_NAME,
     CONF_PROMPT,
+    CONF_REGION,
 )
 from homeassistant.core import callback
+from homeassistant.data_entry_flow import section
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import llm
 from homeassistant.helpers.selector import (
@@ -46,6 +48,7 @@ from mistralai.client.errors import MistralError, NoResponseError
 
 from .api import async_get_voices, async_validate_api_key
 from .const import (
+    API_REGIONS,
     CONF_IMAGE_MODEL,
     CONF_MAX_TOKENS,
     CONF_NORMALIZE_AUDIO,
@@ -65,6 +68,7 @@ from .const import (
     DEFAULT_NEW_AI_TASK_OPTIONS,
     DEFAULT_NEW_CONVERSATION_OPTIONS,
     DEFAULT_NEW_STT_OPTIONS,
+    DEFAULT_REGION,
     DEFAULT_STT_MODEL,
     DEFAULT_STT_NAME,
     DEFAULT_TARGET_LOUDNESS,
@@ -108,13 +112,33 @@ else:
     import voluptuous as vol
 
 _LOGGER = logging.getLogger(__name__)
-_API_KEY_SCHEMA = vol.Schema(
-    {
-        vol.Required(CONF_API_KEY): TextSelector(
-            TextSelectorConfig(type=TextSelectorType.PASSWORD)
-        )
-    }
-)
+SECTION_ADVANCED = "advanced"
+_API_KEY_SELECTOR = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
+
+
+def _account_schema(region: str, *, reconfigure: bool = False) -> vol.Schema:
+    """Keep region selection out of the way and never prefill a secret."""
+    key = vol.Optional(CONF_API_KEY) if reconfigure else vol.Required(CONF_API_KEY)
+    return vol.Schema(
+        {
+            key: _API_KEY_SELECTOR,
+            vol.Required(SECTION_ADVANCED, default=dict): section(
+                vol.Schema(
+                    {
+                        vol.Required(CONF_REGION, default=region): SelectSelector(
+                            SelectSelectorConfig(
+                                options=list(API_REGIONS),
+                                mode=SelectSelectorMode.DROPDOWN,
+                                translation_key=CONF_REGION,
+                                sort=False,
+                            )
+                        )
+                    }
+                ),
+                {"collapsed": True},
+            ),
+        }
+    )
 
 
 def _connection_error_key(err: BaseException) -> str:
@@ -172,7 +196,7 @@ def _validate_image_model(
     coordinator: MistralCoordinator, subentry_type: str, options: dict[str, Any]
 ) -> dict[str, str]:
     """Validate the independent image-tool model on AI Task forms."""
-    if subentry_type == SUBENTRY_TYPE_AI_TASK:
+    if subentry_type == SUBENTRY_TYPE_AI_TASK and coordinator.supports_image_generation:
         model, known = coordinator.get_model_info(
             options.get(CONF_IMAGE_MODEL, DEFAULT_IMAGE_MODEL)
         )
@@ -213,7 +237,7 @@ class MistralConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Mistral AI Conversation."""
 
     VERSION = 1
-    MINOR_VERSION = 7
+    MINOR_VERSION = 8
 
     @classmethod
     @callback
@@ -229,14 +253,14 @@ class MistralConfigFlow(ConfigFlow, domain=DOMAIN):
             SUBENTRY_TYPE_TTS: TTSSubentryFlowHandler,
         }
 
-    async def _async_validate_key(self, api_key: str) -> dict[str, str]:
+    async def _async_validate_key(self, api_key: str, region: str) -> dict[str, str]:
         """Validate a key before saving it to an account entry."""
         if not api_key.strip():
             return {"base": "invalid_auth"}
         match = {CONF_API_KEY: api_key}
         self._async_abort_entries_match(match)
         try:
-            await async_validate_api_key(self.hass, api_key)
+            await async_validate_api_key(self.hass, api_key, region)
         except (MistralError, NoResponseError, httpx2.HTTPError, TimeoutError) as err:
             return {"base": _connection_error_key(err)}
         except Exception as err:
@@ -254,14 +278,16 @@ class MistralConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Handle initial setup."""
         errors: dict[str, str] = {}
+        region = DEFAULT_REGION
 
         if user_input is not None:
             api_key = user_input[CONF_API_KEY]
-            errors = await self._async_validate_key(api_key)
+            region = user_input[SECTION_ADVANCED][CONF_REGION]
+            errors = await self._async_validate_key(api_key, region)
             if not errors:
                 return self.async_create_entry(
                     title=DEFAULT_TITLE,
-                    data={CONF_API_KEY: api_key},
+                    data={CONF_API_KEY: api_key, CONF_REGION: region},
                     subentries=[
                         {
                             "subentry_type": SUBENTRY_TYPE_CONVERSATION,
@@ -286,7 +312,7 @@ class MistralConfigFlow(ConfigFlow, domain=DOMAIN):
 
         return self.async_show_form(
             step_id="user",
-            data_schema=_API_KEY_SCHEMA,
+            data_schema=_account_schema(region),
             errors=errors or None,
             description_placeholders={
                 "api_key_url": "https://console.mistral.ai/api-keys/"
@@ -301,42 +327,49 @@ class MistralConfigFlow(ConfigFlow, domain=DOMAIN):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Replace a key after an authentication failure."""
-        return await self._async_replace_key(
+        return await self._async_update_account(
             self._get_reauth_entry(), "reauth_confirm", user_input
         )
 
     async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Let the user change the key for all entities in this entry."""
-        return await self._async_replace_key(
+        """Change the key or region for all entities in this entry."""
+        return await self._async_update_account(
             self._get_reconfigure_entry(), "reconfigure", user_input
         )
 
-    async def _async_replace_key(
+    async def _async_update_account(
         self, entry: ConfigEntry, step_id: str, user_input: dict[str, Any] | None
     ) -> ConfigFlowResult:
-        """Apply a validated key and reload the existing account once."""
+        """Validate both settings on the target endpoint before a single update."""
         errors: dict[str, str] = {}
+        reauth = self.source == SOURCE_REAUTH
+        region = entry.data.get(CONF_REGION, DEFAULT_REGION)
 
         if user_input is not None:
-            api_key = user_input[CONF_API_KEY]
-            errors = await self._async_validate_key(api_key)
+            if reauth:
+                api_key = user_input[CONF_API_KEY]
+            else:
+                api_key = user_input.get(CONF_API_KEY) or entry.data[CONF_API_KEY]
+                region = user_input[SECTION_ADVANCED][CONF_REGION]
+            errors = await self._async_validate_key(api_key, region)
             if not errors:
-                # The loaded entry's update listener reloads it when the key changes.
+                # The update listener reloads a loaded entry when its data changes.
+                updates = {CONF_API_KEY: api_key, CONF_REGION: region}
                 needs_reload = not entry.update_listeners or (
-                    self.source == SOURCE_REAUTH and api_key == entry.data[CONF_API_KEY]
+                    reauth and updates.items() <= entry.data.items()
                 )
-                result = self.async_update_and_abort(
-                    entry, data_updates={CONF_API_KEY: api_key}
-                )
+                result = self.async_update_and_abort(entry, data_updates=updates)
                 if needs_reload:
                     self.hass.config_entries.async_schedule_reload(entry.entry_id)
                 return result
 
         return self.async_show_form(
             step_id=step_id,
-            data_schema=_API_KEY_SCHEMA,
+            data_schema=vol.Schema({vol.Required(CONF_API_KEY): _API_KEY_SELECTOR})
+            if reauth
+            else _account_schema(region, reconfigure=True),
             errors=errors or None,
             last_step=True,
         )
@@ -369,6 +402,22 @@ class ConversationSubentryFlowHandler(ConfigSubentryFlow):
         """Reconfigure a conversation or AI Task entity."""
         self.options = dict(self._get_reconfigure_subentry().data)
         return await self.async_step_init(user_input)
+
+    def _subentry_data(
+        self, user_input: dict[str, Any], coordinator: MistralCoordinator
+    ) -> tuple[str, dict[str, Any]]:
+        """Preserve hidden image settings and honor cleared Assist APIs."""
+        data = user_input.copy()
+        name = data.pop(CONF_NAME)
+        if self._subentry_type == SUBENTRY_TYPE_CONVERSATION:
+            if not data.get(CONF_LLM_HASS_API):
+                data.pop(CONF_LLM_HASS_API, None)
+        elif (
+            not coordinator.supports_image_generation
+            and CONF_IMAGE_MODEL in self.options
+        ):
+            data[CONF_IMAGE_MODEL] = self.options[CONF_IMAGE_MODEL]
+        return name, data
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
@@ -407,12 +456,7 @@ class ConversationSubentryFlowHandler(ConfigSubentryFlow):
                 )
 
             if not errors:
-                data = user_input.copy()
-                name = data.pop(CONF_NAME)
-                if self._subentry_type == SUBENTRY_TYPE_CONVERSATION and not data.get(
-                    CONF_LLM_HASS_API
-                ):
-                    data.pop(CONF_LLM_HASS_API, None)
+                name, data = self._subentry_data(user_input, coordinator)
 
                 if self._is_new:
                     return self.async_create_entry(title=name, data=data)
@@ -494,7 +538,7 @@ class ConversationSubentryFlowHandler(ConfigSubentryFlow):
                     ),
                 }
             )
-        else:
+        elif coordinator.supports_image_generation:
             image_selector, image_default = _image_model_selector(suggested)
             schema_fields[vol.Required(CONF_IMAGE_MODEL, default=image_default)] = (
                 image_selector

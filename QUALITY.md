@@ -43,6 +43,11 @@ TTS entities without changing models, voices, audio options or subentry IDs.
 Configuration migration 1.7 materializes the legacy STT language setting:
 pipeline language in Batch and automatic detection in Realtime. Explicit saved
 language choices, model selections, modes and subentry IDs are preserved.
+Configuration migration 1.8 records Global for accounts without a processing
+region and preserves explicit choices. The SDK server is restricted to Global,
+EU or US for both credential validation and the shared client. Realtime STT and
+TTS derive their WebSocket hosts from that client. An invalid server value
+stops client creation. Regional failures never trigger a retry on Global.
 
 ### Models, conversation and tools
 
@@ -95,6 +100,11 @@ language choices, model selections, modes and subentry IDs are preserved.
 
 ### Voice and image handling
 
+New STT and TTS entities default to Voxtral Mini Transcribe Realtime 3.1 and
+Voxtral Mini TTS 3.1. No migration changes previously selected models or voices.
+Both 3.0 and 3.1 Realtime transcription IDs retain WebSocket routing when
+discovery metadata is unavailable.
+
 STT Automatic resolves discovered capabilities before documented IDs. Explicit
 modes cannot bypass known incompatibilities. Unknown IDs use Batch unless
 Realtime is selected. Assist owns end-of-speech; Realtime turn events are
@@ -103,7 +113,8 @@ through another endpoint.
 
 New STT entities follow the Assist pipeline language in both modes. Each entity
 can instead use automatic language detection or a fixed supported language.
-Invalid saved language settings fail before reading audio. Realtime sends the
+Assist metadata accepts both base language codes and their listed regional
+tags. Invalid saved language settings fail before reading audio. Realtime sends the
 language through the SDK session update and requires acknowledgement of a pinned
 language before uploading audio; missing or mismatched values close the request.
 
@@ -146,8 +157,13 @@ remains float32 little-endian mono at 24 kHz and must not be labelled as Assist
 HA conversion; a physical satellite and measured playback latency are separate
 release validation requirements.
 
-Image generation uses Mistral's Conversations API with only the image-generation
-tool and `store=False`. It creates no saved agent. Known models must advertise
+Regional endpoints do not support the image tool or Files API. Regional AI Task
+entities omit image generation from their advertised features and hide its
+model setting while preserving the saved value. Image attachments for data
+tasks remain subject to model capabilities.
+
+On Global, image generation uses Mistral's Conversations API with only the
+image-generation tool and `store=False`. It creates no saved agent. Known models must advertise
 vision for references, which use supported image formats.
 The first valid image is returned through HA's native media result; a text-only
 answer is an error.
@@ -166,10 +182,13 @@ Home Assistant owns its local media copy.
 
 ### Failures and privacy
 
-Account reconfiguration and reauthentication validate a replacement API key
-through model discovery before saving it. Failed validation preserves the
-active configuration. A successful change reloads the same entry with its
-existing subentries and entity IDs. The credential forms use empty password fields.
+Account setup and reconfiguration validate the key through model discovery in
+the selected region before saving either setting. Reconfiguration can reuse the
+stored key. Reauthentication always uses the saved region. Failed validation
+preserves the active configuration. A successful change reloads the same entry
+with its existing subentries and entity IDs. Password fields start empty.
+Client initialization logs only the region and SDK endpoint at debug level.
+Diagnostics read SDK package metadata in the executor.
 
 Authentication starts reauthentication. Timeout, connection, rate-limit and
 provider failures remain distinct. Connection failures update availability and
@@ -222,6 +241,36 @@ checksum-verified libjpeg-turbo 3.2.1. Setup and commands are in
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Recorded validation
+
+### Version 1.5.0 validation
+
+Local suites passed 796 tests on HA 2026.11.3 and 753 on each of HA 2026.10.4
+and 2026.7.4, with 43 evaluation skips on each older version. Branch coverage
+ranged from 88.38% to 92.04%.
+
+On a backed-up HA 2026.12.3 instance, new speech entities saved Voxtral 3.1
+when the model was omitted. Global and EU checks passed Mini and Small Batch
+transcription, Realtime transcription with cancellation and recovery, and
+Standard and Realtime synthesis with an existing voice. Audio was retrieved
+and decoded without physical playback. The US catalog listed all four models.
+US audio requests were not tested. German Assist pipelines on EU passed
+with `de` in Batch and Realtime and `de-DE` in Realtime. Diagnostics showed
+the selected region and a redacted key on both Global and EU.
+
+Global checks also covered Assist streaming, local-intent follow-ups, a
+read-only tool, structured data, evaluation and image generation with
+and without a reference. A separate Files API check confirmed download
+and deletion. Temporary entities and pipelines were removed. The saved
+settings and pipelines matched their original snapshots.
+
+### Version 1.5.0b1 validation
+
+The regional inference prerelease passed 785 tests on HA 2026.11.3 and
+742 tests on each of HA 2026.10.4 and 2026.7.4. The older versions skipped
+43 evaluation tests. Branch coverage ranged from 88.38% to 92.04%.
+Mocked transports exercised the real SDK's server selection for Global, EU
+and US, including both Realtime audio endpoints. The release notes record
+live checks and regional limitations.
 
 ### Version 1.4.0 validation
 

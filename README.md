@@ -63,11 +63,27 @@ notes for checks that still need independent testing.
 Each entity has its own settings. Upgrades preserve existing model selections,
 voices, audio options and pipelines.
 
-To change the API key, open **Settings → Devices & services → Mistral AI
-Conversation**. Open the account entry's **⋮** menu, select **Reconfigure** and
-enter the new key. Home Assistant validates it with Mistral before switching
-the existing entities to it. If you switch accounts, check access to your
-configured models and saved voices on the new account.
+### API key and processing region
+
+During setup, expand **Advanced options → Processing region** to choose where
+Mistral runs supported inference requests. **Global** is the default for new
+and existing accounts and has no location commitment. **European Union** and
+**United States** cost **1.1× the standard inference price (+10%)**.
+
+To change the region or API key later, open **Settings → Devices & services →
+Mistral AI Conversation** and select **⋮ → Reconfigure** on the account.
+Leave the key blank to keep it. Home Assistant checks the key against the
+selected endpoint before saving. A failed check leaves the account unchanged.
+
+The choice applies to every entity on the account, including Realtime speech.
+The integration never retries a regional failure on Global. Check model and
+voice availability when changing accounts or regions. Image generation is
+available only on Global. Switching back restores the saved image model.
+
+The region controls inference. It does not determine where Mistral stores
+account or billing data or how long it retains content. See
+[Mistral's regional inference documentation](https://docs.mistral.ai/inference/regional-inference)
+for pricing, availability and scope.
 
 ### Models
 
@@ -80,13 +96,17 @@ capability checks, aliases and model-retirement repairs.
 | Conversation | `mistral-5-nano` |
 | AI Task data | `mistral-5-nano` |
 | AI Task image tool | `mistral-large-4` |
-| STT | `voxtral-mini-transcribe-realtime-3-0` |
-| TTS | `voxtral-mini-tts-3-0` |
+| STT | `voxtral-mini-transcribe-realtime-3-1` |
+| TTS | `voxtral-mini-tts-3-1` |
 
 Conversation and AI Task data offer [Mistral 5 Nano and Flash](https://mistral.ai/news/mistral-5/)
 in public preview, Small 4, Large 4 and Ministral 3 in 3B, 8B and 14B sizes.
-The image-tool menu offers Large 4 and Small 4. The STT menu
-offers Realtime 3, Mini Transcribe 3 and Small Transcribe 3.
+The image-tool menu offers Large 4 and Small 4.
+
+New speech entities use [Voxtral 3.1](https://legal.mistral.ai/ai-governance/models/voxtral-3/).
+Choose Mini Transcribe Realtime for live transcription, Mini or Small Transcribe
+for Batch, and Mini TTS for speech synthesis. Version 3.0 remains selectable.
+Existing entities keep their models, voices and audio settings.
 
 New Conversation and AI Task data entities use Nano with **Low** reasoning
 and temperature **1**. When switching an existing entity to Nano or Flash,
@@ -213,7 +233,7 @@ entity.
 
 #### Generate an image
 
-The same entity provides `ai_task.generate_image`. Its independent image-tool
+On Global, the same entity provides `ai_task.generate_image`. Its independent image-tool
 model interprets instructions and reference images; Mistral manages the
 underlying image generator.
 
@@ -245,14 +265,14 @@ STT accepts mono, 16-bit, 16 kHz PCM from Assist.
 | Batch | Buffer one recording, add a WAV header and send it to the file endpoint |
 | Realtime | Send audio during capture through the WebSocket endpoint |
 
-Mini Transcribe 3 and Small Transcribe 3 use the file transcription endpoint.
+Mini and Small Transcribe 3.0 and 3.1 use the file transcription endpoint.
 This Batch mode processes one Assist recording per request.
 
 Each STT entity has a **Transcription language** setting for both modes. New
 entities **Follow Assist pipeline** by default. Choose **Automatic detection**
 to let Voxtral detect the spoken language, or select a fixed language to override
-the pipeline language. Regional pipeline locales such as `fr-FR` are sent as
-two-letter codes such as `fr`.
+the pipeline language. Assist accepts both short codes and regional tags for
+supported languages. For example, `de` and `de-DE` both send `de` to Voxtral.
 
 Existing entities keep **Default for transcription mode**: pipeline language in
 Batch and automatic detection in Realtime. This choice remains available until
@@ -362,7 +382,7 @@ See [SECURITY.md](SECURITY.md) for deployment and vulnerability-reporting guidan
 | STT unavailable | Check endpoint access, transcription mode and PCM format |
 | Voice missing | Confirm account access or enter the saved voice ID |
 | Normalization fails | Confirm FFmpeg is available, or disable normalization |
-| Image generation fails | Check model access, provider availability and HA media storage |
+| Image generation fails | Check that the account uses Global, then check model access and HA media storage |
 
 Authentication, connection, rate-limit, timeout and provider failures have
 distinct handling. Connection failures mark entities unavailable until model
@@ -375,6 +395,9 @@ logger:
   logs:
     custom_components.mistral_conversation: debug
 ```
+
+When a client is created, the debug log shows its region and API URL.
+Reload the integration to check the active endpoint.
 
 Avoid verbose SDK or HTTP transport logging in normal operation and redact logs
 before sharing.

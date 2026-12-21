@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import threading
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -11,6 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 import httpx2
 import pytest
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryError
 from mistralai.client.models import (
     AudioSpeechCapabilities,
     BaseModelCard,
@@ -24,12 +26,91 @@ from custom_components.mistral_conversation.api import (
     async_create_client,
     async_get_models,
     async_get_voices,
+    async_stream_speech,
+    async_transcribe_realtime,
     async_validate_api_key,
 )
 from custom_components.mistral_conversation.const import (
+    LOGGER,
     SETUP_TIMEOUT_MS,
     VOICE_LIST_PAGE_SIZE,
 )
+from custom_components.mistral_conversation.errors import RealtimeError
+
+
+@pytest.mark.parametrize(
+    ("region", "host"),
+    [
+        ("global", "api.mistral.ai"),
+        ("eu", "api.eu.mistral.ai"),
+        ("us", "api.us.mistral.ai"),
+    ],
+)
+async def test_sdk_region_routes_validation_and_realtime(hass, region, host, caplog):
+    """The real SDK and both socket adapters use only the selected host."""
+    caplog.set_level(logging.DEBUG, logger=LOGGER.name)
+    requests = []
+
+    def respond(request):
+        requests.append(str(request.url))
+        return httpx2.Response(200, json={"object": "list", "data": []})
+
+    async def stream(chunk):
+        yield chunk
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
+        with (
+            patch(
+                "custom_components.mistral_conversation.api.get_async_client",
+                return_value=http,
+            ),
+            patch(
+                "custom_components.mistral_conversation.api.websocket_connect",
+                side_effect=OSError,
+            ) as connect,
+        ):
+            await async_validate_api_key(hass, "test-api-key", region)
+            resources = await async_create_client(hass, "test-api-key", region)
+            try:
+                await async_get_models(resources.client)
+                with pytest.raises(RealtimeError):
+                    await async_transcribe_realtime(
+                        resources.client, "test-model", stream(b"")
+                    )
+                with pytest.raises(RealtimeError):
+                    await anext(
+                        async_stream_speech(
+                            resources.client,
+                            "test-model",
+                            "test-voice",
+                            "mp3",
+                            stream(""),
+                        )
+                    )
+            finally:
+                await async_close_client(hass, resources)
+
+    assert (
+        f"Mistral client configured for region {region} at https://{host}"
+        in caplog.text
+    )
+    assert "test-api-key" not in caplog.text
+    assert requests == [f"https://{host}/v1/models"] * 2
+    assert [call.args[0] for call in connect.call_args_list] == [
+        f"wss://{host}/v1/audio/transcriptions/realtime?model=test-model",
+        f"wss://{host}/v1/audio/speech/realtime?model=test-model",
+    ]
+
+
+@pytest.mark.parametrize("region", ["", None, "invalid"])
+async def test_invalid_saved_region_never_uses_global(hass, region):
+    """Corrupt values fail before the SDK can apply its default."""
+    with (
+        patch("custom_components.mistral_conversation.api.Mistral") as sdk,
+        pytest.raises(ConfigEntryError),
+    ):
+        await async_create_client(hass, "test-api-key", region)
+    sdk.assert_not_called()
 
 
 def _model_card(
@@ -218,12 +299,13 @@ async def test_create_client_uses_home_assistant_http_client(
             side_effect=construct,
         ) as mistral,
     ):
-        result = await async_create_client(hass, "test-api-key")
+        result = await async_create_client(hass, "test-api-key", "global")
 
     assert result.client is sdk_client
     assert result.owned_http_client is None
     mistral.assert_called_once_with(
         api_key="test-api-key",
+        server="global",
         async_client=shared_client,
     )
 
@@ -264,7 +346,7 @@ async def test_create_client_closes_on_service_initialization_failure(
         pytest.raises(RuntimeError, match="service initialization"),
     ):
         audio.side_effect = RuntimeError("service initialization")
-        await async_create_client(hass, "test-api-key")
+        await async_create_client(hass, "test-api-key", "global")
     client.__exit__.assert_called_once_with(None, None, None)
     assert transport.aclose.await_count == int(legacy)
 
@@ -299,7 +381,7 @@ async def test_create_client_closes_after_cancellation(
             "custom_components.mistral_conversation.api.Mistral", side_effect=construct
         ),
     ):
-        task = asyncio.create_task(async_create_client(hass, "test-api-key"))
+        task = asyncio.create_task(async_create_client(hass, "test-api-key", "global"))
         try:
             await asyncio.wait_for(started.wait(), timeout=10)
             task.cancel()
@@ -318,7 +400,7 @@ async def test_legacy_client_uses_verified_owned_httpx2_transport(hass):
         "custom_components.mistral_conversation.api.get_async_client",
         return_value=object(),
     ):
-        resources = await async_create_client(hass, "test-api-key")
+        resources = await async_create_client(hass, "test-api-key", "global")
     assert isinstance(resources.owned_http_client, httpx2.AsyncClient)
     assert (
         resources.client.sdk_configuration.async_client is resources.owned_http_client
@@ -418,7 +500,7 @@ async def test_validate_api_key_closes_client(
             new_callable=AsyncMock,
         ) as close_client,
     ):
-        result = await async_validate_api_key(hass, "secret")
+        result = await async_validate_api_key(hass, "test-api-key", "eu")
 
     assert result is models
     close_client.assert_awaited_once_with(hass, MistralClientResources(client))
@@ -445,7 +527,7 @@ async def test_validate_api_key_closes_client_on_error(
         ) as close_client,
         pytest.raises(RuntimeError, match="boom"),
     ):
-        await async_validate_api_key(hass, "secret")
+        await async_validate_api_key(hass, "test-api-key", "eu")
 
     close_client.assert_awaited_once_with(hass, MistralClientResources(client))
 

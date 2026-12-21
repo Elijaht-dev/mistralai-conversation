@@ -12,11 +12,13 @@ from homeassistant.const import (
     CONF_MODEL,
     CONF_NAME,
     CONF_PROMPT,
+    CONF_REGION,
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType, InvalidData
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.translation import async_get_translations
 from mistralai.client.errors import NoResponseError
 
 from custom_components.mistral_conversation.api import MistralClientResources
@@ -59,7 +61,9 @@ from tests.ha import MockConfigEntry, to_field_list
 from .helpers import mistral_error
 
 
+@pytest.mark.parametrize("region", ["global", "eu", "us"])
 async def test_user_form_and_create_entry(
+    region: str,
     hass: HomeAssistant,
     mock_setup_entry: AsyncMock,
 ) -> None:
@@ -71,6 +75,16 @@ async def test_user_form_and_create_entry(
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "user"
     assert result["errors"] is None
+    _, advanced = to_field_list(
+        result["data_schema"], custom_serializer=cv.custom_serializer
+    )
+    assert not advanced["expanded"]
+    (selector,) = advanced["schema"]
+    assert selector["default"] == "global"
+    assert selector["selector"]["select"]["options"] == ["global", "eu", "us"]
+    user_input: dict[str, object] = {CONF_API_KEY: "new-key"}
+    if region != "global":
+        user_input["advanced"] = {CONF_REGION: region}
 
     with patch(
         "custom_components.mistral_conversation.config_flow.async_validate_api_key",
@@ -79,12 +93,12 @@ async def test_user_form_and_create_entry(
     ) as validate:
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
-            {CONF_API_KEY: "new-key"},
+            user_input,
         )
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["title"] == "Mistral AI"
-    assert result["data"] == {CONF_API_KEY: "new-key"}
+    assert result["data"] == {CONF_API_KEY: "new-key", CONF_REGION: region}
     assert result["subentries"] == [
         {
             "subentry_type": SUBENTRY_TYPE_CONVERSATION,
@@ -105,12 +119,55 @@ async def test_user_form_and_create_entry(
             "unique_id": None,
         },
     ]
+    assert (
+        result["subentries"][2]["data"][CONF_MODEL]
+        == "voxtral-mini-transcribe-realtime-3-1"
+    )
     for subentry in result["subentries"][:2]:
         assert subentry["data"][CONF_MODEL] == "mistral-5-nano"
         assert subentry["data"][CONF_REASONING_EFFORT] == "low"
         assert subentry["data"][CONF_TEMPERATURE] == 1
-    validate.assert_awaited_once_with(hass, "new-key")
+    validate.assert_awaited_once_with(hass, "new-key", region)
     mock_setup_entry.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("language", "price"),
+    [("en", "1.1\N{MULTIPLICATION SIGN}"), ("fr", "\N{MULTIPLICATION SIGN}1,1")],
+)
+async def test_regional_pricing_in_advanced_options(hass, language, price):
+    """HA can resolve the price before a user selects either paid region."""
+    config = await async_get_translations(hass, language, "config", {DOMAIN})
+    selectors = await async_get_translations(hass, language, "selector", {DOMAIN})
+    for step in ("user", "reconfigure"):
+        prefix = f"component.{DOMAIN}.config.step.{step}.sections.advanced"
+        assert config[f"{prefix}.name"]
+        assert config[f"{prefix}.data.region"]
+    options = f"component.{DOMAIN}.selector.region.options"
+    assert selectors[f"{options}.global"] == "Global"
+    for region in ("eu", "us"):
+        assert price in selectors[f"{options}.{region}"]
+
+
+async def test_invalid_region_rejected_before_validation(hass):
+    """The endpoint selector never accepts an arbitrary server URL."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    with (
+        patch(
+            "custom_components.mistral_conversation.config_flow.async_validate_api_key"
+        ) as validate,
+        pytest.raises(InvalidData),
+    ):
+        await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                CONF_API_KEY: "test-api-key",
+                "advanced": {CONF_REGION: "https://example.org"},
+            },
+        )
+    validate.assert_not_awaited()
 
 
 async def test_duplicate_entry_aborts(
@@ -124,7 +181,10 @@ async def test_duplicate_entry_aborts(
     )
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"],
-        {CONF_API_KEY: mock_config_entry.data[CONF_API_KEY]},
+        {
+            CONF_API_KEY: mock_config_entry.data[CONF_API_KEY],
+            "advanced": {CONF_REGION: "us"},
+        },
     )
 
     assert result["type"] is FlowResultType.ABORT
@@ -165,20 +225,25 @@ async def test_api_key_form_errors(
         "custom_components.mistral_conversation.config_flow.async_validate_api_key",
         new_callable=AsyncMock,
         side_effect=error,
-    ):
+    ) as validate:
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
-            {CONF_API_KEY: "test-private-key"},
+            {CONF_API_KEY: "test-private-key", "advanced": {CONF_REGION: "eu"}},
         )
+    validate.assert_awaited_once_with(hass, "test-private-key", "eu")
+    assert CONF_REGION not in mock_config_entry.data
 
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {"base": error_key}
-    (field,) = to_field_list(
+    field, advanced = to_field_list(
         result["data_schema"], custom_serializer=cv.custom_serializer
     )
+    assert advanced["name"] == "advanced"
+    assert advanced["type"] == "expandable" and not advanced["expanded"]
     assert field["selector"]["text"]["type"] == "password"
     assert "default" not in field and "suggested_value" not in field
     assert mock_config_entry.data[CONF_API_KEY] == "test-api-key"
+    assert advanced["schema"][0]["default"] == "eu"
     assert "test-private-key" not in caplog.text
     mock_setup_entry.assert_not_awaited()
 
@@ -188,15 +253,19 @@ async def test_reauthentication_success(
     mock_config_entry: MockConfigEntry,
     mock_setup_entry: AsyncMock,
 ) -> None:
-    """A valid replacement key updates and reloads the existing entry."""
+    """Reauthentication uses the saved region without offering a change."""
+    hass.config_entries.async_update_entry(
+        mock_config_entry, data={**mock_config_entry.data, CONF_REGION: "us"}
+    )
     result = await mock_config_entry.start_reauth_flow(hass)
     assert result["step_id"] == "reauth_confirm"
+    assert list(result["data_schema"].schema) == [CONF_API_KEY]
 
     with patch(
         "custom_components.mistral_conversation.config_flow.async_validate_api_key",
         new_callable=AsyncMock,
         return_value=[],
-    ):
+    ) as validate:
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
             {CONF_API_KEY: "replacement-key"},
@@ -205,7 +274,11 @@ async def test_reauthentication_success(
 
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reauth_successful"
-    assert mock_config_entry.data[CONF_API_KEY] == "replacement-key"
+    validate.assert_awaited_once_with(hass, "replacement-key", "us")
+    assert mock_config_entry.data == {
+        CONF_API_KEY: "replacement-key",
+        CONF_REGION: "us",
+    }
     mock_setup_entry.assert_awaited_once()
 
 
@@ -231,7 +304,18 @@ async def test_reauthentication_error(
     assert mock_config_entry.data[CONF_API_KEY] == "test-api-key"
 
 
+@pytest.mark.parametrize(
+    ("changes", "key", "region"),
+    [
+        ({CONF_API_KEY: "test-other-account-key"}, "test-other-account-key", "global"),
+        ({"advanced": {CONF_REGION: "eu"}}, "test-api-key", "eu"),
+        ({CONF_API_KEY: "", "advanced": {CONF_REGION: "us"}}, "test-api-key", "us"),
+    ],
+)
 async def test_reconfigure_loaded_account(
+    changes: dict[str, object],
+    key: str,
+    region: str,
     hass: HomeAssistant,
     mock_config_entry: MockConfigEntry,
     mock_init_component: MagicMock,
@@ -248,10 +332,12 @@ async def test_reconfigure_loaded_account(
     result = await mock_config_entry.start_reconfigure_flow(hass)
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "reconfigure"
-    (field,) = to_field_list(
+    field, advanced = to_field_list(
         result["data_schema"], custom_serializer=cv.custom_serializer
     )
-    assert field["name"] == CONF_API_KEY and field["required"]
+    assert field["name"] == CONF_API_KEY and not field["required"]
+    assert advanced["name"] == "advanced"
+    assert advanced["type"] == "expandable" and not advanced["expanded"]
     assert field["selector"]["text"]["type"] == "password"
     assert "default" not in field and "suggested_value" not in field
 
@@ -266,23 +352,49 @@ async def test_reconfigure_loaded_account(
         ) as create_client,
     ):
         result = await hass.config_entries.flow.async_configure(
-            result["flow_id"], {CONF_API_KEY: "test-other-account-key"}
+            result["flow_id"], changes
         )
         await hass.async_block_till_done()
 
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reconfigure_successful"
-    validate.assert_awaited_once_with(hass, "test-other-account-key")
-    create_client.assert_awaited_once_with(hass, "test-other-account-key")
+    validate.assert_awaited_once_with(hass, key, region)
+    create_client.assert_awaited_once_with(hass, key, region)
     mock_init_component.__aexit__.assert_awaited_once()
     assert hass.config_entries.async_get_entry(entry_id) is mock_config_entry
     assert mock_config_entry.state is config_entries.ConfigEntryState.LOADED
-    assert mock_config_entry.data[CONF_API_KEY] == "test-other-account-key"
+    assert mock_config_entry.data == {CONF_API_KEY: key, CONF_REGION: region}
     assert mock_config_entry.subentries == subentries
     assert {
         e.entity_id
         for e in er.async_entries_for_config_entry(entity_registry, entry_id)
     } == entities
+
+
+async def test_key_rotation_keeps_current_region(
+    hass, mock_config_entry, mock_init_component
+):
+    """Omitting the collapsed section must never reset a regional account."""
+    hass.config_entries.async_update_entry(
+        mock_config_entry, data={**mock_config_entry.data, CONF_REGION: "eu"}
+    )
+    await hass.async_block_till_done()
+    result = await mock_config_entry.start_reconfigure_flow(hass)
+    _, advanced = to_field_list(
+        result["data_schema"], custom_serializer=cv.custom_serializer
+    )
+    assert advanced["schema"][0]["default"] == "eu"
+    with patch(
+        "custom_components.mistral_conversation.config_flow.async_validate_api_key",
+        return_value=[],
+    ) as validate:
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_API_KEY: "replacement-key"}
+        )
+        await hass.async_block_till_done()
+    validate.assert_awaited_once_with(hass, "replacement-key", "eu")
+    assert result["reason"] == "reconfigure_successful"
+    assert mock_config_entry.data[CONF_REGION] == "eu"
 
 
 @pytest.mark.parametrize("during_validation", [False, True])
@@ -339,7 +451,7 @@ async def test_resubmit_current_key(
         )
         await hass.async_block_till_done()
 
-    validate.assert_awaited_once_with(hass, "test-api-key")
+    validate.assert_awaited_once_with(hass, "test-api-key", "global")
     assert result["reason"] == (
         "reauth_successful" if reauth else "reconfigure_successful"
     )
@@ -630,7 +742,13 @@ async def test_ai_task_custom_image_model_and_legacy_reconfigure(
 
 
 @pytest.mark.parametrize(
-    "selected_model", [DEFAULT_STT_MODEL, REALTIME_STT_MODEL, "custom-stt-model"]
+    "selected_model",
+    [
+        DEFAULT_STT_MODEL,
+        REALTIME_STT_MODEL,
+        "voxtral-mini-transcribe-realtime-3-0",
+        "custom-stt-model",
+    ],
 )
 async def test_create_stt_subentry(
     hass: HomeAssistant,
@@ -644,12 +762,14 @@ async def test_create_stt_subentry(
         context={"source": config_entries.SOURCE_USER},
     )
     selector = result["data_schema"].schema[CONF_MODEL]
-    assert "voxtral-mini-transcribe-3-0" in {
-        option["value"] for option in selector.config["options"]
-    }
-    assert REALTIME_STT_MODEL in {
-        option["value"] for option in selector.config["options"]
-    }
+    assert {
+        "voxtral-mini-transcribe-realtime-3-1",
+        "voxtral-mini-transcribe-3-1",
+        "voxtral-small-transcribe-3-1",
+        "voxtral-mini-transcribe-realtime-3-0",
+        "voxtral-mini-transcribe-3-0",
+        "voxtral-small-transcribe-3",
+    } <= {option["value"] for option in selector.config["options"]}
     assert selector.config["custom_value"]
     model_field = next(
         marker
@@ -902,6 +1022,44 @@ async def test_create_and_reconfigure_tts_subentry(
     assert tts_subentry.data[CONF_TARGET_LOUDNESS] == -20
 
 
+@pytest.mark.parametrize("saved", [None, "voxtral-mini-tts-3-0"])
+async def test_tts_default_and_saved_model(
+    hass, mock_config_entry, mock_init_component, saved
+):
+    """New speakers use 3.1 while a saved 3.0 speaker keeps its model and voice."""
+    result = await hass.config_entries.subentries.async_init(
+        (mock_config_entry.entry_id, SUBENTRY_TYPE_TTS),
+        context={"source": config_entries.SOURCE_USER},
+    )
+    selector = result["data_schema"].schema[CONF_MODEL]
+    assert {"voxtral-mini-tts-3-0", "voxtral-mini-tts-3-1"} <= {
+        option["value"] for option in selector.config["options"]
+    }
+    values = {CONF_NAME: "Test speaker", CONF_VOICE_ID: "test-voice"}
+    if saved:
+        values[CONF_MODEL] = saved
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], values
+    )
+    expected = saved or "voxtral-mini-tts-3-1"
+    assert result["data"][CONF_MODEL] == expected
+    assert result["data"][CONF_SYNTHESIS_MODE] == "standard"
+    speaker = next(
+        item
+        for item in mock_config_entry.subentries.values()
+        if item.subentry_type == SUBENTRY_TYPE_TTS
+    )
+    form = await mock_config_entry.start_subentry_reconfigure_flow(
+        hass, speaker.subentry_id
+    )
+    result = await hass.config_entries.subentries.async_configure(
+        form["flow_id"], {CONF_NAME: "Renamed speaker", CONF_VOICE_ID: "test-voice"}
+    )
+    assert result["reason"] == "reconfigure_successful"
+    assert speaker.data[CONF_MODEL] == expected
+    assert speaker.data[CONF_VOICE_ID] == "test-voice"
+
+
 async def test_realtime_tts_flow_rejects_normalization_and_known_offline_model(
     hass, mock_config_entry, mock_init_component
 ):
@@ -949,8 +1107,8 @@ async def test_realtime_tts_flow_rejects_normalization_and_known_offline_model(
         (SUBENTRY_TYPE_CONVERSATION, CONF_MODEL, "mistral-5-nano"),
         (SUBENTRY_TYPE_AI_TASK, CONF_MODEL, "mistral-5-nano"),
         (SUBENTRY_TYPE_AI_TASK, CONF_IMAGE_MODEL, "mistral-large-4"),
-        (SUBENTRY_TYPE_STT, CONF_MODEL, REALTIME_STT_MODEL),
-        (SUBENTRY_TYPE_TTS, CONF_MODEL, "voxtral-mini-tts-3-0"),
+        (SUBENTRY_TYPE_STT, CONF_MODEL, "voxtral-mini-transcribe-realtime-3-1"),
+        (SUBENTRY_TYPE_TTS, CONF_MODEL, "voxtral-mini-tts-3-1"),
     ],
 )
 async def test_model_presets_keep_custom_input_and_new_defaults(

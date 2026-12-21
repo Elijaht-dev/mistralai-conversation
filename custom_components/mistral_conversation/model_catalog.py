@@ -9,6 +9,7 @@ from .const import (
     CONF_MAX_TOKENS,
     CONF_REASONING_EFFORT,
     CONF_TEMPERATURE,
+    DEFAULT_NEW_TTS_MODEL,
     LEGACY_REALTIME_STT_MODEL,
     MISTRAL_5_FLASH,
     MISTRAL_5_NANO,
@@ -38,17 +39,27 @@ MODEL_PRESETS: dict[ModelUsage, tuple[tuple[str, str], ...]] = {
         ("mistral-small-latest", "Mistral Small 4"),
     ),
     "stt": (
-        (REALTIME_STT_MODEL, "Voxtral Mini Transcribe Realtime 3"),
-        ("voxtral-mini-transcribe-3-0", "Voxtral Mini Transcribe 3"),
-        ("voxtral-small-transcribe-3", "Voxtral Small Transcribe 3"),
+        (REALTIME_STT_MODEL, "Voxtral Mini Transcribe Realtime 3.1"),
+        ("voxtral-mini-transcribe-3-1", "Voxtral Mini Transcribe 3.1"),
+        ("voxtral-small-transcribe-3-1", "Voxtral Small Transcribe 3.1"),
+        (
+            "voxtral-mini-transcribe-realtime-3-0",
+            "Voxtral Mini Transcribe Realtime 3.0",
+        ),
+        ("voxtral-mini-transcribe-3-0", "Voxtral Mini Transcribe 3.0"),
+        ("voxtral-small-transcribe-3", "Voxtral Small Transcribe 3.0"),
     ),
-    "tts": (("voxtral-mini-tts-3-0", "Voxtral TTS 3"),),
+    "tts": (
+        (DEFAULT_NEW_TTS_MODEL, "Voxtral Mini TTS 3.1"),
+        ("voxtral-mini-tts-3-0", "Voxtral Mini TTS 3.0"),
+    ),
 }
 
 _REALTIME_MODELS = frozenset(
     {
         LEGACY_REALTIME_STT_MODEL,
         REALTIME_STT_MODEL,
+        "voxtral-mini-transcribe-realtime-3-0",
         "voxtral-mini-transcribe-realtime-3",
         "voxtral-mini-transcribe-realtime-latest",
     }

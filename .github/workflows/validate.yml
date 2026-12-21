@@ -78,9 +78,8 @@ jobs:
         run: mypy
 
       - name: Run Home Assistant-native tests
-        if: ${{ !cancelled() }}
         run: >-
-          pytest
+          pytest --tb=short
           --cov=custom_components.mistral_conversation
           --cov-report=term-missing
           --cov-report=xml

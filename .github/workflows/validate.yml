@@ -80,7 +80,8 @@ jobs:
       - name: Run Home Assistant-native tests
         if: ${{ !cancelled() }}
         run: >-
-          pytest -v
+          timeout --signal=INT --kill-after=30s 5m pytest
+          -o verbosity_test_cases=1
           -o faulthandler_timeout=90
           -o faulthandler_exit_on_timeout=true
           --cov=custom_components.mistral_conversation

@@ -289,7 +289,7 @@ async def main() -> None:
 
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as transport:
         api.get_async_client = lambda hass: transport
-        resources = await api.async_create_client(hass, "test-api-key")
+        resources = await api.async_create_client(hass, "test-api-key", "global")
         client = resources.client
         sync_transport = client.sdk_configuration.client
         try:

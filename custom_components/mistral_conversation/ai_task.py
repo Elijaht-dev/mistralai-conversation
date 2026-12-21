@@ -70,6 +70,8 @@ class MistralAITaskEntity(ai_task.AITaskEntity, MistralBaseEntity):
     def __init__(self, entry: MistralConfigEntry, subentry: ConfigSubentry) -> None:
         """Keep image requests independent from data generation settings."""
         super().__init__(entry, subentry)
+        if not self.coordinator.supports_image_generation:
+            self._attr_supported_features &= ~ai_task.AITaskEntityFeature.GENERATE_IMAGE
         configured_model = subentry.data.get(CONF_IMAGE_MODEL, DEFAULT_IMAGE_MODEL)
         self._image_model = (
             configured_model

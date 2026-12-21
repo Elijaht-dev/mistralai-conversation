@@ -15,6 +15,9 @@ from homeassistant.helpers import llm
 DOMAIN: Final = "mistral_conversation"
 LOGGER = logging.getLogger(__package__)
 
+DEFAULT_REGION: Final = "global"
+API_REGIONS: Final = (DEFAULT_REGION, "eu", "us")
+
 DEFAULT_TITLE: Final = "Mistral AI"
 DEFAULT_CONVERSATION_NAME: Final = "Mistral conversation"
 DEFAULT_AI_TASK_NAME: Final = "Mistral AI task"

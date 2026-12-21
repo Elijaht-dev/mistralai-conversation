@@ -4,7 +4,7 @@
     "abort": {
       "already_configured": "This API key is already in use by a Mistral AI entry.",
       "reauth_successful": "Reauthentication was successful.",
-      "reconfigure_successful": "The Mistral AI API key has been updated."
+      "reconfigure_successful": "The Mistral AI account settings have been updated."
     },
     "error": {
       "cannot_connect": "Failed to connect to Mistral AI.",
@@ -28,8 +28,22 @@
         "data": {
           "api_key": "New API key"
         },
-        "description": "All entities in this entry will use the new key. If you switch Mistral accounts, check that your models and voices are available on the new account.",
-        "title": "Change the Mistral AI API key"
+        "description": "These settings apply to all entities on this account.",
+        "title": "Edit Mistral AI account",
+        "data_description": {
+          "api_key": "Leave blank to keep the current key."
+        },
+        "sections": {
+          "advanced": {
+            "name": "Advanced options",
+            "data": {
+              "region": "Processing region"
+            },
+            "data_description": {
+              "region": "Outside Global, inference costs 10% more. Some models and image generation are unavailable."
+            }
+          }
+        }
       },
       "user": {
         "data": {
@@ -39,7 +53,18 @@
           "api_key": "Your Mistral AI API key. It is stored in Home Assistant's config-entry storage."
         },
         "description": "Enter a Mistral AI API key. You can create one in the [Mistral console]({api_key_url}).",
-        "title": "Connect to Mistral AI"
+        "title": "Connect to Mistral AI",
+        "sections": {
+          "advanced": {
+            "name": "Advanced options",
+            "data": {
+              "region": "Processing region"
+            },
+            "data_description": {
+              "region": "Outside Global, inference costs 10% more. Some models and image generation are unavailable."
+            }
+          }
+        }
       }
     }
   },
@@ -373,6 +398,9 @@
     },
     "tts_format_unsupported": {
       "message": "Model {model} does not support audio format {format}."
+    },
+    "invalid_region": {
+      "message": "Invalid processing region. Reconfigure the Mistral AI account and select a region under Advanced options."
     }
   },
   "issues": {
@@ -412,6 +440,13 @@
     }
   },
   "selector": {
+    "region": {
+      "options": {
+        "global": "Global",
+        "eu": "European Union (1.1×)",
+        "us": "United States (1.1×)"
+      }
+    },
     "reasoning_effort": {
       "options": {
         "auto": "Automatic",

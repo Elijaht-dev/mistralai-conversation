@@ -18,6 +18,7 @@ from urllib.parse import parse_qs, urlencode, urlparse, urlsplit, urlunparse
 import httpcore2  # noqa: F401 -- HTTPX2 loads its transport lazily.
 import httpx2
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers.httpx_client import get_async_client
 from homeassistant.util.ssl import get_default_context
 from mistralai.client import Mistral, errors, models, utils
@@ -45,6 +46,8 @@ from websockets.asyncio.client import connect as websocket_connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus, WebSocketException
 
 from .const import (
+    API_REGIONS,
+    DOMAIN,
     IMAGE_MAX_TOKENS,
     LOGGER,
     MAX_STT_AUDIO_BYTES,
@@ -175,10 +178,13 @@ class ImageGenerationSources:
     urls: tuple[str, ...] = field(default=(), repr=False)
 
 
-def _create_client(api_key: str, http_client: httpx2.AsyncClient) -> Mistral:
+def _create_client(
+    api_key: str, region: str, http_client: httpx2.AsyncClient
+) -> Mistral:
     """Construct and prime the SDK in an executor without making requests."""
     client = Mistral(
         api_key=api_key,
+        server=region,
         async_client=http_client,
     )
     try:
@@ -207,9 +213,14 @@ def _create_http_client() -> httpx2.AsyncClient:
 
 
 async def async_create_client(
-    hass: HomeAssistant, api_key: str
+    hass: HomeAssistant, api_key: str, region: str
 ) -> MistralClientResources:
     """Keep HA transport access on the loop and blocking SDK setup off it."""
+    # The SDK silently treats an empty server name as Global.
+    if region not in API_REGIONS:
+        raise ConfigEntryError(
+            translation_domain=DOMAIN, translation_key="invalid_region"
+        )
     shared_client = get_async_client(hass)
 
     async def create() -> MistralClientResources:
@@ -221,7 +232,7 @@ async def async_create_client(
             http_client = owned_http_client
         try:
             client = await hass.async_add_executor_job(
-                _create_client, api_key, http_client
+                _create_client, api_key, region, http_client
             )
         except BaseException:
             if owned_http_client is not None:
@@ -929,10 +940,10 @@ async def async_delete_generated_file(client: Mistral, file_id: str) -> bool:
 
 
 async def async_validate_api_key(
-    hass: HomeAssistant, api_key: str
+    hass: HomeAssistant, api_key: str, region: str
 ) -> list[MistralModel]:
     """Validate an API key and return available model metadata."""
-    resources = await async_create_client(hass, api_key)
+    resources = await async_create_client(hass, api_key, region)
     try:
         return await async_get_models(resources.client)
     finally:

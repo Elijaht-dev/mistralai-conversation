@@ -7,7 +7,7 @@ from typing import override
 
 import httpx2
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import CONF_API_KEY
+from homeassistant.const import CONF_API_KEY, CONF_REGION
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
@@ -21,7 +21,7 @@ from .api import (
     async_get_models,
 )
 from .audio import AudioNormalizer
-from .const import DOMAIN, LOGGER, ApiErrorKind, MistralModel
+from .const import DEFAULT_REGION, DOMAIN, LOGGER, ApiErrorKind, MistralModel
 from .errors import api_error_message, classify_api_error
 
 UPDATE_INTERVAL_CONNECTED = timedelta(hours=12)
@@ -47,6 +47,7 @@ class MistralCoordinator(DataUpdateCoordinator[list[MistralModel]]):
             update_method=self.async_update_data,
             always_update=False,
         )
+        self._region: str = config_entry.data.get(CONF_REGION, DEFAULT_REGION)
         self._audio_normalizer: AudioNormalizer | None = None
 
     @property
@@ -58,7 +59,9 @@ class MistralCoordinator(DataUpdateCoordinator[list[MistralModel]]):
     async def _async_setup(self) -> None:
         """Create the SDK client before the first refresh."""
         self._resources = await async_create_client(
-            self.hass, self.config_entry.data[CONF_API_KEY]
+            self.hass,
+            self.config_entry.data[CONF_API_KEY],
+            self._region,
         )
 
     async def async_close(self) -> None:
@@ -67,6 +70,11 @@ class MistralCoordinator(DataUpdateCoordinator[list[MistralModel]]):
             await self._audio_normalizer.async_close()
         if hasattr(self, "_resources"):
             await async_close_client(self.hass, self._resources)
+
+    @property
+    def supports_image_generation(self) -> bool:
+        """Regional endpoints support function calling but not the image tool."""
+        return self._region == DEFAULT_REGION
 
     def get_audio_normalizer(self, ffmpeg_binary: str) -> AudioNormalizer:
         """Return the account-scoped audio processor."""

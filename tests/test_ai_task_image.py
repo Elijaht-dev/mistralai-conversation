@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx2
 import pytest
 from homeassistant.components import ai_task, conversation
-from homeassistant.const import CONF_MODEL
+from homeassistant.const import CONF_MODEL, CONF_NAME, CONF_REGION
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from mistralai.client import models
@@ -100,6 +100,55 @@ async def _generate(hass: HomeAssistant, *, attachments: list[dict] | None = Non
         instructions="Draw a lighthouse",
         attachments=attachments,
     )
+
+
+async def test_regional_account_preserves_hidden_image_model(
+    hass,
+    mock_config_entry,
+    configured_image_model,
+    mock_init_component,
+    media_directory,
+    entity_registry,
+):
+    """Regional AI Tasks keep the saved model without making image requests."""
+    hass.config_entries.async_update_entry(
+        mock_config_entry, data={**mock_config_entry.data, CONF_REGION: "eu"}
+    )
+    await hass.async_block_till_done()
+    features = entity_registry.async_get(ENTITY_ID).supported_features
+    assert features & ai_task.AITaskEntityFeature.GENERATE_DATA
+    assert not features & ai_task.AITaskEntityFeature.GENERATE_IMAGE
+    with pytest.raises(HomeAssistantError):
+        await _generate(hass)
+    mock_init_component.beta.conversations.start_async.assert_not_awaited()
+
+    subentry = next(
+        entry
+        for entry in mock_config_entry.subentries.values()
+        if entry.subentry_type == SUBENTRY_TYPE_AI_TASK
+    )
+    result = await mock_config_entry.start_subentry_reconfigure_flow(
+        hass, subentry.subentry_id
+    )
+    assert CONF_IMAGE_MODEL not in result["data_schema"].schema
+    data = dict(subentry.data)
+    data.pop(CONF_IMAGE_MODEL)
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {CONF_NAME: subentry.title, **data}
+    )
+    await hass.async_block_till_done()
+    assert result["reason"] == "reconfigure_successful"
+    assert (
+        mock_config_entry.subentries[subentry.subentry_id].data[CONF_IMAGE_MODEL]
+        == configured_image_model
+    )
+
+    hass.config_entries.async_update_entry(
+        mock_config_entry, data={**mock_config_entry.data, CONF_REGION: "global"}
+    )
+    await hass.async_block_till_done()
+    features = entity_registry.async_get(ENTITY_ID).supported_features
+    assert features & ai_task.AITaskEntityFeature.GENERATE_IMAGE
 
 
 @pytest.mark.parametrize("source", ["files", "url"])

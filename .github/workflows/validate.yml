@@ -80,7 +80,9 @@ jobs:
       - name: Run Home Assistant-native tests
         if: ${{ !cancelled() }}
         run: >-
-          pytest
+          pytest -v
+          -o faulthandler_timeout=90
+          -o faulthandler_exit_on_timeout=true
           --cov=custom_components.mistral_conversation
           --cov-report=term-missing
           --cov-report=xml

@@ -100,6 +100,11 @@ stops client creation. Regional failures never trigger a retry on Global.
 
 ### Voice and image handling
 
+New STT and TTS entities default to Voxtral Mini Transcribe Realtime 3.1 and
+Voxtral Mini TTS 3.1. No migration changes previously selected models or voices.
+Both 3.0 and 3.1 Realtime transcription IDs retain WebSocket routing when
+discovery metadata is unavailable.
+
 STT Automatic resolves discovered capabilities before documented IDs. Explicit
 modes cannot bypass known incompatibilities. Unknown IDs use Batch unless
 Realtime is selected. Assist owns end-of-speech; Realtime turn events are
@@ -233,6 +238,25 @@ checksum-verified libjpeg-turbo 3.2.1. Setup and commands are in
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Recorded validation
+
+### Version 1.5.0 validation
+
+Local suites passed 791 tests on HA 2026.11.3 and 748 on each of HA 2026.10.4
+and 2026.7.4, with 43 evaluation skips on each older version. Branch coverage
+ranged from 88.38% to 92.04%.
+
+On a backed-up HA 2026.12.3 instance, new speech entities saved Voxtral 3.1
+when the model was omitted. Global and EU checks passed Mini and Small Batch
+transcription, Realtime transcription with cancellation and recovery, and
+Standard and Realtime synthesis with an existing voice. Audio was retrieved
+and decoded without physical playback. The US catalog listed all four models.
+US audio requests were not tested.
+
+Global checks also covered Assist streaming, local-intent follow-ups, a
+read-only tool, structured data, evaluation and image generation with
+and without a reference. A separate Files API check confirmed download
+and deletion. Temporary entities and pipelines were removed. The saved
+settings and pipelines matched their original snapshots.
 
 ### Version 1.5.0b1 validation
 

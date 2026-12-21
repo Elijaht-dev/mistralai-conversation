@@ -5,6 +5,21 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-22
+
+### Added
+
+- Choose Global, European Union or United States under **Advanced options**
+  during account setup or reconfiguration ([#124](https://github.com/Elijaht-dev/mistralai-conversation/issues/124)).
+  Global remains the default. Regional inference costs 10% more and does not
+  support image generation.
+
+### Changed
+
+- New speech entities use Voxtral Mini Transcribe Realtime 3.1 and Mini TTS 3.1.
+  Batch transcription also offers Mini and Small 3.1. Existing settings stay
+  unchanged and Voxtral 3.0 remains selectable.
+
 ## [1.5.0b1] - 2026-12-21
 
 ### Added
@@ -462,7 +477,8 @@ The beta was checked on HA 2026.8.6 and 2026.9.0 before the stable release.
 - Capability checks, model repairs, reauthentication, diagnostics and migrations.
 - English/French translations and automated quality, HACS and Hassfest checks.
 
-[Unreleased]: https://github.com/Elijaht-dev/mistralai-conversation/compare/v1.5.0b1...HEAD
+[Unreleased]: https://github.com/Elijaht-dev/mistralai-conversation/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/Elijaht-dev/mistralai-conversation/compare/v1.4.0...v1.5.0
 [1.5.0b1]: https://github.com/Elijaht-dev/mistralai-conversation/compare/v1.4.0...v1.5.0b1
 [1.1.0]: https://github.com/Elijaht-dev/mistralai-conversation/compare/v1.0.2...v1.1.0
 [1.0.2]: https://github.com/Elijaht-dev/mistralai-conversation/compare/v1.0.1...v1.0.2

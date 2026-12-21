@@ -119,6 +119,10 @@ async def test_user_form_and_create_entry(
             "unique_id": None,
         },
     ]
+    assert (
+        result["subentries"][2]["data"][CONF_MODEL]
+        == "voxtral-mini-transcribe-realtime-3-1"
+    )
     for subentry in result["subentries"][:2]:
         assert subentry["data"][CONF_MODEL] == "mistral-5-nano"
         assert subentry["data"][CONF_REASONING_EFFORT] == "low"
@@ -738,7 +742,13 @@ async def test_ai_task_custom_image_model_and_legacy_reconfigure(
 
 
 @pytest.mark.parametrize(
-    "selected_model", [DEFAULT_STT_MODEL, REALTIME_STT_MODEL, "custom-stt-model"]
+    "selected_model",
+    [
+        DEFAULT_STT_MODEL,
+        REALTIME_STT_MODEL,
+        "voxtral-mini-transcribe-realtime-3-0",
+        "custom-stt-model",
+    ],
 )
 async def test_create_stt_subentry(
     hass: HomeAssistant,
@@ -752,12 +762,14 @@ async def test_create_stt_subentry(
         context={"source": config_entries.SOURCE_USER},
     )
     selector = result["data_schema"].schema[CONF_MODEL]
-    assert "voxtral-mini-transcribe-3-0" in {
-        option["value"] for option in selector.config["options"]
-    }
-    assert REALTIME_STT_MODEL in {
-        option["value"] for option in selector.config["options"]
-    }
+    assert {
+        "voxtral-mini-transcribe-realtime-3-1",
+        "voxtral-mini-transcribe-3-1",
+        "voxtral-small-transcribe-3-1",
+        "voxtral-mini-transcribe-realtime-3-0",
+        "voxtral-mini-transcribe-3-0",
+        "voxtral-small-transcribe-3",
+    } <= {option["value"] for option in selector.config["options"]}
     assert selector.config["custom_value"]
     model_field = next(
         marker
@@ -1010,6 +1022,44 @@ async def test_create_and_reconfigure_tts_subentry(
     assert tts_subentry.data[CONF_TARGET_LOUDNESS] == -20
 
 
+@pytest.mark.parametrize("saved", [None, "voxtral-mini-tts-3-0"])
+async def test_tts_default_and_saved_model(
+    hass, mock_config_entry, mock_init_component, saved
+):
+    """New speakers use 3.1 while a saved 3.0 speaker keeps its model and voice."""
+    result = await hass.config_entries.subentries.async_init(
+        (mock_config_entry.entry_id, SUBENTRY_TYPE_TTS),
+        context={"source": config_entries.SOURCE_USER},
+    )
+    selector = result["data_schema"].schema[CONF_MODEL]
+    assert {"voxtral-mini-tts-3-0", "voxtral-mini-tts-3-1"} <= {
+        option["value"] for option in selector.config["options"]
+    }
+    values = {CONF_NAME: "Test speaker", CONF_VOICE_ID: "test-voice"}
+    if saved:
+        values[CONF_MODEL] = saved
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], values
+    )
+    expected = saved or "voxtral-mini-tts-3-1"
+    assert result["data"][CONF_MODEL] == expected
+    assert result["data"][CONF_SYNTHESIS_MODE] == "standard"
+    speaker = next(
+        item
+        for item in mock_config_entry.subentries.values()
+        if item.subentry_type == SUBENTRY_TYPE_TTS
+    )
+    form = await mock_config_entry.start_subentry_reconfigure_flow(
+        hass, speaker.subentry_id
+    )
+    result = await hass.config_entries.subentries.async_configure(
+        form["flow_id"], {CONF_NAME: "Renamed speaker", CONF_VOICE_ID: "test-voice"}
+    )
+    assert result["reason"] == "reconfigure_successful"
+    assert speaker.data[CONF_MODEL] == expected
+    assert speaker.data[CONF_VOICE_ID] == "test-voice"
+
+
 async def test_realtime_tts_flow_rejects_normalization_and_known_offline_model(
     hass, mock_config_entry, mock_init_component
 ):
@@ -1057,8 +1107,8 @@ async def test_realtime_tts_flow_rejects_normalization_and_known_offline_model(
         (SUBENTRY_TYPE_CONVERSATION, CONF_MODEL, "mistral-5-nano"),
         (SUBENTRY_TYPE_AI_TASK, CONF_MODEL, "mistral-5-nano"),
         (SUBENTRY_TYPE_AI_TASK, CONF_IMAGE_MODEL, "mistral-large-4"),
-        (SUBENTRY_TYPE_STT, CONF_MODEL, REALTIME_STT_MODEL),
-        (SUBENTRY_TYPE_TTS, CONF_MODEL, "voxtral-mini-tts-3-0"),
+        (SUBENTRY_TYPE_STT, CONF_MODEL, "voxtral-mini-transcribe-realtime-3-1"),
+        (SUBENTRY_TYPE_TTS, CONF_MODEL, "voxtral-mini-tts-3-1"),
     ],
 )
 async def test_model_presets_keep_custom_input_and_new_defaults(

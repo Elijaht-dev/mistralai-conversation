@@ -96,13 +96,17 @@ capability checks, aliases and model-retirement repairs.
 | Conversation | `mistral-5-nano` |
 | AI Task data | `mistral-5-nano` |
 | AI Task image tool | `mistral-large-4` |
-| STT | `voxtral-mini-transcribe-realtime-3-0` |
-| TTS | `voxtral-mini-tts-3-0` |
+| STT | `voxtral-mini-transcribe-realtime-3-1` |
+| TTS | `voxtral-mini-tts-3-1` |
 
 Conversation and AI Task data offer [Mistral 5 Nano and Flash](https://mistral.ai/news/mistral-5/)
 in public preview, Small 4, Large 4 and Ministral 3 in 3B, 8B and 14B sizes.
-The image-tool menu offers Large 4 and Small 4. The STT menu
-offers Realtime 3, Mini Transcribe 3 and Small Transcribe 3.
+The image-tool menu offers Large 4 and Small 4.
+
+New speech entities use [Voxtral 3.1](https://legal.mistral.ai/ai-governance/models/voxtral-3/).
+Choose Mini Transcribe Realtime for live transcription, Mini or Small Transcribe
+for Batch, and Mini TTS for speech synthesis. Version 3.0 remains selectable.
+Existing entities keep their models, voices and audio settings.
 
 New Conversation and AI Task data entities use Nano with **Low** reasoning
 and temperature **1**. When switching an existing entity to Nano or Flash,
@@ -261,7 +265,7 @@ STT accepts mono, 16-bit, 16 kHz PCM from Assist.
 | Batch | Buffer one recording, add a WAV header and send it to the file endpoint |
 | Realtime | Send audio during capture through the WebSocket endpoint |
 
-Mini Transcribe 3 and Small Transcribe 3 use the file transcription endpoint.
+Mini and Small Transcribe 3.0 and 3.1 use the file transcription endpoint.
 This Batch mode processes one Assist recording per request.
 
 Each STT entity has a **Transcription language** setting for both modes. New

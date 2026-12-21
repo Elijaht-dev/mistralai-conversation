@@ -32,9 +32,9 @@ DEFAULT_NEW_IMAGE_MODEL: Final = "mistral-large-4"
 # Keep this fallback for saved STT subentries without a model and legacy migrations.
 DEFAULT_STT_MODEL: Final = "voxtral-mini-latest"
 LEGACY_REALTIME_STT_MODEL: Final = "voxtral-mini-transcribe-realtime-2602"
-REALTIME_STT_MODEL: Final = "voxtral-mini-transcribe-realtime-3-0"
+REALTIME_STT_MODEL: Final = "voxtral-mini-transcribe-realtime-3-1"
 DEFAULT_TTS_MODEL: Final = "voxtral-mini-tts-2603"
-DEFAULT_NEW_TTS_MODEL: Final = "voxtral-mini-tts-3-0"
+DEFAULT_NEW_TTS_MODEL: Final = "voxtral-mini-tts-3-1"
 
 SUBENTRY_TYPE_CONVERSATION: Final = "conversation"
 SUBENTRY_TYPE_AI_TASK: Final = "ai_task_data"

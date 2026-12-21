@@ -200,6 +200,11 @@ def _create_client(
         )
         # Populate HA's cached, verified TLS context in this executor as well.
         get_default_context()
+        LOGGER.debug(
+            "Mistral client configured for region %s at %s",
+            region,
+            client.sdk_configuration.get_server_details()[0],
+        )
     except BaseException:
         with suppress(Exception):
             cast(_ClosableMistralClient, client).__exit__(None, None, None)

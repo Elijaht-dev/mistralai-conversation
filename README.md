@@ -271,8 +271,8 @@ This Batch mode processes one Assist recording per request.
 Each STT entity has a **Transcription language** setting for both modes. New
 entities **Follow Assist pipeline** by default. Choose **Automatic detection**
 to let Voxtral detect the spoken language, or select a fixed language to override
-the pipeline language. Regional pipeline locales such as `fr-FR` are sent as
-two-letter codes such as `fr`.
+the pipeline language. Assist accepts both short codes and regional tags for
+supported languages. For example, `de` and `de-DE` both send `de` to Voxtral.
 
 Existing entities keep **Default for transcription mode**: pipeline language in
 Batch and automatic detection in Realtime. This choice remains available until
@@ -395,6 +395,9 @@ logger:
   logs:
     custom_components.mistral_conversation: debug
 ```
+
+When a client is created, the debug log shows its region and API URL.
+Reload the integration to check the active endpoint.
 
 Avoid verbose SDK or HTTP transport logging in normal operation and redact logs
 before sharing.

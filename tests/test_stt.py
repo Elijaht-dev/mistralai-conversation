@@ -64,6 +64,7 @@ async def test_stt_properties(
     assert entity is not None
     assert "en-US" in entity.supported_languages
     assert "fr-FR" in entity.supported_languages
+    assert not entity.check_metadata(_metadata("xx"))
     assert entity.supported_formats == [stt.AudioFormats.WAV]
     assert entity.supported_codecs == [stt.AudioCodecs.PCM]
     assert entity.supported_bit_rates == [stt.AudioBitRates.BITRATE_16]
@@ -119,11 +120,23 @@ async def test_stt_transcribes_wav_with_metadata_language(
 
 @pytest.mark.parametrize("transport", ["batch", "realtime"])
 @pytest.mark.parametrize(
-    ("selection", "expected"),
-    [("pipeline", "fr"), ("en", "en"), ("auto", None), ("legacy", "legacy")],
+    ("selection", "pipeline_language", "expected"),
+    [
+        ("pipeline", "fr-FR", "fr"),
+        ("pipeline", "de", "de"),
+        ("pipeline", "de-DE", "de"),
+        ("en", "fr-FR", "en"),
+        ("auto", "fr-FR", None),
+        ("legacy", "fr-FR", "legacy"),
+    ],
 )
 async def test_stt_language_selection(
-    mock_config_entry, mock_init_component, transport, selection, expected
+    mock_config_entry,
+    mock_init_component,
+    transport,
+    selection,
+    pipeline_language,
+    expected,
 ):
     """The same entity setting controls both provider endpoints."""
     subentry = ConfigSubentry(
@@ -146,9 +159,9 @@ async def test_stt_language_selection(
     mock_init_component.audio.transcriptions.complete_async.return_value = (
         SimpleNamespace(text="Hello")
     )
-    result = await entity.async_process_audio_stream(
-        _metadata("fr-FR"), _audio_stream(b"ab")
-    )
+    metadata = _metadata(pipeline_language)
+    assert entity.check_metadata(metadata)
+    result = await entity.async_process_audio_stream(metadata, _audio_stream(b"ab"))
     assert result.result is stt.SpeechResultState.SUCCESS
     if expected == "legacy":
         expected = "fr" if transport == "batch" else None

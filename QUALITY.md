@@ -113,7 +113,8 @@ through another endpoint.
 
 New STT entities follow the Assist pipeline language in both modes. Each entity
 can instead use automatic language detection or a fixed supported language.
-Invalid saved language settings fail before reading audio. Realtime sends the
+Assist metadata accepts both base language codes and their listed regional
+tags. Invalid saved language settings fail before reading audio. Realtime sends the
 language through the SDK session update and requires acknowledgement of a pinned
 language before uploading audio; missing or mismatched values close the request.
 
@@ -186,6 +187,8 @@ the selected region before saving either setting. Reconfiguration can reuse the
 stored key. Reauthentication always uses the saved region. Failed validation
 preserves the active configuration. A successful change reloads the same entry
 with its existing subentries and entity IDs. Password fields start empty.
+Client initialization logs only the region and SDK endpoint at debug level.
+Diagnostics read SDK package metadata in the executor.
 
 Authentication starts reauthentication. Timeout, connection, rate-limit and
 provider failures remain distinct. Connection failures update availability and
@@ -241,7 +244,7 @@ checksum-verified libjpeg-turbo 3.2.1. Setup and commands are in
 
 ### Version 1.5.0 validation
 
-Local suites passed 791 tests on HA 2026.11.3 and 748 on each of HA 2026.10.4
+Local suites passed 796 tests on HA 2026.11.3 and 753 on each of HA 2026.10.4
 and 2026.7.4, with 43 evaluation skips on each older version. Branch coverage
 ranged from 88.38% to 92.04%.
 
@@ -250,7 +253,9 @@ when the model was omitted. Global and EU checks passed Mini and Small Batch
 transcription, Realtime transcription with cancellation and recovery, and
 Standard and Realtime synthesis with an existing voice. Audio was retrieved
 and decoded without physical playback. The US catalog listed all four models.
-US audio requests were not tested.
+US audio requests were not tested. German Assist pipelines on EU passed
+with `de` in Batch and Realtime and `de-DE` in Realtime. Diagnostics showed
+the selected region and a redacted key on both Global and EU.
 
 Global checks also covered Assist streaming, local-intent follow-ups, a
 read-only tool, structured data, evaluation and image generation with

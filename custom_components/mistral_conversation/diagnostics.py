@@ -29,8 +29,9 @@ async def async_get_config_entry_diagnostics(
 ) -> dict[str, Any]:
     """Return redacted diagnostics for a config entry."""
     coordinator = entry.runtime_data
+    sdk_version = await hass.async_add_executor_job(_sdk_version)
     return {
-        "client": f"mistralai=={_sdk_version()}",
+        "client": f"mistralai=={sdk_version}",
         "title": entry.title,
         "entry_id": entry.entry_id,
         "entry_version": f"{entry.version}.{entry.minor_version}",

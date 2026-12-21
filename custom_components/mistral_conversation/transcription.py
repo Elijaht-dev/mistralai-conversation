@@ -2,7 +2,7 @@
 
 from typing import Final
 
-SUPPORTED_STT_LANGUAGES: Final = (
+_STT_LOCALES: Final = (
     "ar-SA",
     "de-DE",
     "en-US",
@@ -17,11 +17,10 @@ SUPPORTED_STT_LANGUAGES: Final = (
     "ru-RU",
     "zh-CN",
 )
-TRANSCRIPTION_LANGUAGES: Final = (
-    "pipeline",
-    "auto",
-    *(locale.partition("-")[0] for locale in SUPPORTED_STT_LANGUAGES),
-)
+_LANGUAGE_CODES: Final = tuple(locale.partition("-")[0] for locale in _STT_LOCALES)
+# Assist checks the pipeline tag verbatim before handing audio to the entity.
+SUPPORTED_STT_LANGUAGES: Final = (*_STT_LOCALES, *_LANGUAGE_CODES)
+TRANSCRIPTION_LANGUAGES: Final = ("pipeline", "auto", *_LANGUAGE_CODES)
 
 
 def resolve_transcription_language(
@@ -36,7 +35,7 @@ def resolve_transcription_language(
         return None
     if selection == "pipeline":
         language = pipeline_language.partition("-")[0].lower()
-        if language not in TRANSCRIPTION_LANGUAGES[2:]:
+        if language not in _LANGUAGE_CODES:
             raise ValueError("Unsupported pipeline language")
         return language
     return selection

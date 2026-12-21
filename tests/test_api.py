@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import threading
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -30,6 +31,7 @@ from custom_components.mistral_conversation.api import (
     async_validate_api_key,
 )
 from custom_components.mistral_conversation.const import (
+    LOGGER,
     SETUP_TIMEOUT_MS,
     VOICE_LIST_PAGE_SIZE,
 )
@@ -44,8 +46,9 @@ from custom_components.mistral_conversation.errors import RealtimeError
         ("us", "api.us.mistral.ai"),
     ],
 )
-async def test_sdk_region_routes_validation_and_realtime(hass, region, host):
+async def test_sdk_region_routes_validation_and_realtime(hass, region, host, caplog):
     """The real SDK and both socket adapters use only the selected host."""
+    caplog.set_level(logging.DEBUG, logger=LOGGER.name)
     requests = []
 
     def respond(request):
@@ -87,6 +90,11 @@ async def test_sdk_region_routes_validation_and_realtime(hass, region, host):
             finally:
                 await async_close_client(hass, resources)
 
+    assert (
+        f"Mistral client configured for region {region} at https://{host}"
+        in caplog.text
+    )
+    assert "test-api-key" not in caplog.text
     assert requests == [f"https://{host}/v1/models"] * 2
     assert [call.args[0] for call in connect.call_args_list] == [
         f"wss://{host}/v1/audio/transcriptions/realtime?model=test-model",

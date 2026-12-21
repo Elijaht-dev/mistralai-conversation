@@ -20,6 +20,12 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Batch transcription also offers Mini and Small 3.1. Existing settings stay
   unchanged and Voxtral 3.0 remains selectable.
 
+### Fixed
+
+- Assist accepts short STT language codes such as `de` alongside `de-DE`.
+- Downloading diagnostics no longer reads SDK metadata on the event loop.
+  Debug logs show the selected region and API endpoint at client setup.
+
 ## [1.5.0b1] - 2026-12-21
 
 ### Added

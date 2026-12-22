@@ -5,7 +5,13 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [1.6.0] - 2026-12-22
+## [1.6.0b1] - 2026-12-22
+
+### Changed
+
+- Request a 720 ms streaming delay for Voxtral Mini Transcribe Realtime 3.1
+  to give the model more context for short commands and follow-ups. Other
+  models keep their provider defaults.
 
 ### Fixed
 
@@ -492,8 +498,8 @@ The beta was checked on HA 2026.8.6 and 2026.9.0 before the stable release.
 - Capability checks, model repairs, reauthentication, diagnostics and migrations.
 - English/French translations and automated quality, HACS and Hassfest checks.
 
-[Unreleased]: https://github.com/Elijaht-dev/mistralai-conversation/compare/v1.6.0...HEAD
-[1.6.0]: https://github.com/Elijaht-dev/mistralai-conversation/compare/v1.5.0...v1.6.0
+[Unreleased]: https://github.com/Elijaht-dev/mistralai-conversation/compare/v1.6.0b1...HEAD
+[1.6.0b1]: https://github.com/Elijaht-dev/mistralai-conversation/compare/v1.5.0...v1.6.0b1
 [1.5.0]: https://github.com/Elijaht-dev/mistralai-conversation/compare/v1.4.0...v1.5.0
 [1.5.0b1]: https://github.com/Elijaht-dev/mistralai-conversation/compare/v1.4.0...v1.5.0b1
 [1.1.0]: https://github.com/Elijaht-dev/mistralai-conversation/compare/v1.0.2...v1.1.0

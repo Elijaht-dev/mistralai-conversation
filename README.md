@@ -284,6 +284,10 @@ processing the final transcript while the connection closes in the background.
 Turn-detection events do not discard trailing words.
 A failed Realtime request is not retried through Batch.
 
+Voxtral Mini Transcribe Realtime 3.1 uses a 720 ms streaming delay to give
+the model more context during speech. Assist sends the last audio immediately
+when speech ends. Other Realtime models keep their provider defaults.
+
 Manual mode selection supports custom models and still respects known
 capability restrictions.
 

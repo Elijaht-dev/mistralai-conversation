@@ -32,7 +32,9 @@ DEFAULT_NEW_IMAGE_MODEL: Final = "mistral-large-4"
 # Keep this fallback for saved STT subentries without a model and legacy migrations.
 DEFAULT_STT_MODEL: Final = "voxtral-mini-latest"
 LEGACY_REALTIME_STT_MODEL: Final = "voxtral-mini-transcribe-realtime-2602"
-REALTIME_STT_MODEL: Final = "voxtral-mini-transcribe-realtime-3-1"
+VOXTRAL_REALTIME_3_1: Final = "voxtral-mini-transcribe-realtime-3-1"
+REALTIME_STT_MODEL: Final = VOXTRAL_REALTIME_3_1
+VOXTRAL_3_1_STREAMING_DELAY_MS: Final = 720
 DEFAULT_TTS_MODEL: Final = "voxtral-mini-tts-2603"
 DEFAULT_NEW_TTS_MODEL: Final = "voxtral-mini-tts-3-1"
 

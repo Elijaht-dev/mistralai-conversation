@@ -39,6 +39,7 @@ def transport(monkeypatch):
     created = socket.recv.return_value
     updated = json.loads(created)
     updated["type"] = "session.updated"
+    updated["session"]["target_streaming_delay_ms"] = 720
     socket.recv.side_effect = [created, json.dumps(updated)]
     client = MagicMock()
     client.sdk_configuration.get_server_details.return_value = (
@@ -81,6 +82,43 @@ async def test_transport_uses_verified_tls_and_sdk_messages(transport):
         "sample_rate": 16000,
     }
     assert "language" not in socket.sent[0]["session"]
+    assert socket.sent[0]["session"]["target_streaming_delay_ms"] == 720
+    assert socket.closed
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        "voxtral-mini-transcribe-realtime-3-0",
+        "voxtral-mini-transcribe-realtime-2602",
+        "custom-realtime-model",
+    ],
+)
+async def test_other_models_keep_provider_streaming_delay(transport, model):
+    """Only the exact Voxtral 3.1 model opts into a streaming delay."""
+    client, socket, _ = transport
+    handshake = json.loads(socket.recv.return_value)
+    handshake["session"]["model"] = model
+    updated = {**handshake, "type": "session.updated"}
+    socket.recv.side_effect = [json.dumps(handshake), json.dumps(updated)]
+    assert await async_transcribe_realtime(client, model, audio(b"ab")) == "Hello"
+    assert "target_streaming_delay_ms" not in socket.sent[0]["session"]
+    assert socket.closed
+
+
+@pytest.mark.parametrize("delay", [480, None, "missing"])
+async def test_unconfirmed_streaming_delay_rejects_audio(transport, delay):
+    """Validate the requested session configuration before sending PCM."""
+    client, socket, _ = transport
+    created = socket.recv.return_value
+    updated = json.loads(created)
+    updated["type"] = "session.updated"
+    if delay != "missing":
+        updated["session"]["target_streaming_delay_ms"] = delay
+    socket.recv.side_effect = [created, json.dumps(updated)]
+    with pytest.raises(RealtimeError, match="configuration"):
+        await async_transcribe_realtime(client, REALTIME_STT_MODEL, audio(b"ab"))
+    assert [message["type"] for message in socket.sent] == ["session.update"]
     assert socket.closed
 
 
@@ -156,6 +194,7 @@ async def test_realtime_language_acknowledged_before_audio(transport, acknowledg
     created = socket.recv.return_value
     updated = json.loads(created)
     updated["type"] = "session.updated"
+    updated["session"]["target_streaming_delay_ms"] = 720
     if acknowledged != "missing":
         updated["session"]["language"] = acknowledged
     socket.recv.side_effect = [created, json.dumps(updated)]
@@ -175,6 +214,7 @@ async def test_realtime_language_acknowledged_before_audio(transport, acknowledg
         assert [message["type"] for message in socket.sent] == ["session.update"]
         assert not socket.audio_sent.is_set()
     assert socket.sent[0]["session"]["language"] == "fr"
+    assert socket.sent[0]["session"]["target_streaming_delay_ms"] == 720
     assert socket.closed
 
 

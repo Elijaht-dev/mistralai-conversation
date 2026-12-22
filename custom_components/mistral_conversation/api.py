@@ -58,6 +58,8 @@ from .const import (
     REQUEST_TIMEOUT_MS,
     SETUP_TIMEOUT_MS,
     VOICE_LIST_PAGE_SIZE,
+    VOXTRAL_3_1_STREAMING_DELAY_MS,
+    VOXTRAL_REALTIME_3_1,
     ApiErrorKind,
     MistralModel,
     MistralVoice,
@@ -346,9 +348,17 @@ async def _connect_realtime(
             if not isinstance(event, models.RealtimeTranscriptionSessionCreated):
                 raise RealtimeError("Invalid Realtime session handshake")
             connection = RealtimeConnection(websocket, event.session)
+            # Give Voxtral 3.1 more speech context. Other models keep their
+            # provider defaults, including custom and older Realtime models.
+            delay_ms = (
+                VOXTRAL_3_1_STREAMING_DELAY_MS
+                if model.casefold() == VOXTRAL_REALTIME_3_1
+                else None
+            )
             await connection.update_session(
                 models.AudioFormat(encoding="pcm_s16le", sample_rate=16000),
                 language=language,
+                target_streaming_delay_ms=delay_ms,
             )
             updated = parse_realtime_event(json.loads(await websocket.recv()))
             if (
@@ -356,6 +366,10 @@ async def _connect_realtime(
                 or updated.session.audio_format.encoding != "pcm_s16le"
                 or updated.session.audio_format.sample_rate != 16000
                 or (language is not None and updated.session.language != language)
+                or (
+                    delay_ms is not None
+                    and updated.session.target_streaming_delay_ms != delay_ms
+                )
             ):
                 raise RealtimeError("Invalid Realtime session configuration")
         try:

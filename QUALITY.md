@@ -118,6 +118,10 @@ entity tracks the request through WebSocket closure. Unload cancels active
 requests and waits for pending closures. A late cleanup failure cannot
 invalidate a delivered transcript.
 
+Only `voxtral-mini-transcribe-realtime-3-1` requests a 720 ms streaming
+delay. The session must confirm that value before the first audio frame.
+Other models omit the parameter.
+
 New STT entities follow the Assist pipeline language in both modes. Each entity
 can instead use automatic language detection or a fixed supported language.
 Assist metadata accepts both base language codes and their listed regional
@@ -249,18 +253,24 @@ checksum-verified libjpeg-turbo 3.2.1. Setup and commands are in
 
 ## Recorded validation
 
-### Version 1.6.0 validation
+### Version 1.6.0b1 validation
 
-Local suites passed 804 tests on HA 2026.11.3 and 761 on each of HA 2026.10.4
+Local suites passed 810 tests on HA 2026.11.3 and 767 on each of HA 2026.10.4
 and 2026.7.4, with 43 evaluation skips on each older version. Branch coverage
 ranged from 88.56% to 92.16%.
 
 On a backed-up HA 2026.12.3 instance, eight synthetic French commands went
 through Assist using Voxtral Mini Transcribe Realtime 3.1 on Global. The median
-time from `stt-vad-end` to `stt-end` fell from 1,232 ms to 177 ms. All eight
+time from `stt-vad-end` to `stt-end` fell from 1,232 ms to 197 ms. All eight
 normalized transcripts matched the expected words in both runs. The baseline
 was 1.4.0 with the same Realtime transport as 1.5.0. This measures the STT
 stage only. Physical satellites, microphones and speakers were not tested.
+
+In a separate comparison using 20 synthetic French phrases with simulated
+noise and reverberation, the 720 ms setting produced 17 word edits across
+122 reference words, compared with 23 at the provider default. Median time
+from the last audio frame to the final result increased from 179 to 195 ms.
+This small sample used a single synthetic voice.
 
 Live checks also passed Mini and Small Batch transcription, Realtime
 cancellation and recovery, Standard and Realtime TTS retrieval and decoding

@@ -107,6 +107,7 @@ async def test_streams_audio_before_input_finishes() -> None:
     client = client_for(socket)
 
     async def paced_audio():
+        yield bytes(3198)
         yield b"ab"
         await asyncio.wait_for(socket.audio_sent.wait(), 1)
         assert not socket.finished.is_set()
@@ -122,7 +123,7 @@ async def test_streams_audio_before_input_finishes() -> None:
         "input_audio.end",
     ]
     assert [base64.b64decode(item["audio"]) for item in socket.sent[:2]] == [
-        b"ab",
+        bytes(3198) + b"ab",
         b"cd",
     ]
     assert socket.closed
@@ -243,7 +244,7 @@ async def test_cancellation_closes_socket_and_propagates() -> None:
     socket = Socket()
 
     async def endless_audio():
-        yield b"ab"
+        yield bytes(3200)
         await asyncio.Event().wait()
 
     task = asyncio.create_task(

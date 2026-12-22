@@ -57,7 +57,7 @@ class MistralSTTEntity(stt.SpeechToTextEntity, MistralBaseEntity):
     def __init__(self, entry: MistralConfigEntry, subentry: ConfigSubentry) -> None:
         """Track active WebSockets for deterministic entity removal."""
         super().__init__(entry, subentry)
-        self._realtime_tasks: set[asyncio.Task[str]] = set()
+        self._realtime_tasks: dict[asyncio.Task[str], asyncio.Future[str]] = {}
         self._removing = False
 
     @override
@@ -66,9 +66,16 @@ class MistralSTTEntity(stt.SpeechToTextEntity, MistralBaseEntity):
         self._removing = True
         tasks = tuple(self._realtime_tasks)
         for task in tasks:
-            task.cancel()
+            if not self._realtime_tasks[task].done():
+                task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         await super().async_will_remove_from_hass()
+
+    def _realtime_finished(self, task: asyncio.Task[str]) -> None:
+        """Retrieve late failures without invalidating a delivered transcript."""
+        final = self._realtime_tasks.pop(task)
+        if not task.cancelled() and task.exception() is not None and final.done():
+            LOGGER.debug("Mistral STT connection cleanup failed after transcription")
 
     async def _async_process_realtime(
         self, stream: AsyncIterable[bytes], language: str | None
@@ -76,20 +83,32 @@ class MistralSTTEntity(stt.SpeechToTextEntity, MistralBaseEntity):
         """Convert the typed provider boundary into an Assist result."""
         if self._removing:
             return stt.SpeechResult(None, stt.SpeechResultState.ERROR)
+        final = asyncio.get_running_loop().create_future()
         task = asyncio.create_task(
             async_transcribe_realtime(
-                self.coordinator.client, self.model, stream, language=language
+                self.coordinator.client,
+                self.model,
+                stream,
+                language=language,
+                on_final=final.set_result,
             )
         )
-        self._realtime_tasks.add(task)
+        self._realtime_tasks[task] = final
+        task.add_done_callback(self._realtime_finished)
         try:
-            text = await task
+            # Keep ownership of the task through socket shutdown, even when
+            # Assist can already start processing the final transcript.
+            await asyncio.wait((task, final), return_when=asyncio.FIRST_COMPLETED)
+            text = final.result() if final.done() else task.result()
+        except asyncio.CancelledError:
+            if not final.done() and not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            raise
         except RealtimeError as err:
             translation_key, message = await self._async_process_api_error(err)
             LOGGER.warning("Mistral STT failed (%s): %s", translation_key, message)
             return stt.SpeechResult(None, stt.SpeechResultState.ERROR)
-        finally:
-            self._realtime_tasks.discard(task)
         self.coordinator.async_set_updated_data(self.coordinator.data or [])
         return stt.SpeechResult(text, stt.SpeechResultState.SUCCESS)
 

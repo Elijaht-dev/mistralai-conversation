@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import logging
 import wave
 from collections.abc import AsyncIterable
 from types import MappingProxyType, SimpleNamespace
@@ -29,7 +30,7 @@ from custom_components.mistral_conversation.stt import MistralSTTEntity
 from tests.ha import MockConfigEntry
 
 from .helpers import mistral_error
-from .test_realtime import Socket, connection
+from .test_realtime import Socket, _done, connection
 
 ENTITY_ID = "stt.mistral_speech_to_text"
 
@@ -356,6 +357,116 @@ async def test_stt_endpoint_routing_through_entity(
     )
 
 
+async def test_stt_returns_final_while_unload_drains_and_cancels(
+    hass, mock_config_entry, mock_init_component
+):
+    """A slow close must block neither Assist nor another independent request."""
+    entity = hass.data[stt.DOMAIN].get_entity(ENTITY_ID)
+    entity.model = REALTIME_STT_MODEL
+    closing = asyncio.Event()
+    release = asyncio.Event()
+
+    class SlowSocket(Socket):
+        async def close(self, **kwargs):
+            closing.set()
+            await release.wait()
+            await super().close(**kwargs)
+
+    first = SlowSocket()
+    second = Socket(hold_final=True)
+    mock_init_component.audio.realtime.connect = AsyncMock(
+        side_effect=[connection(first), connection(second)]
+    )
+    try:
+        async with asyncio.timeout(5):
+            result = await entity.async_process_audio_stream(
+                _metadata(), _audio_stream(bytes(320), bytes(318))
+            )
+            assert result == stt.SpeechResult("Hello", stt.SpeechResultState.SUCCESS)
+            await closing.wait()
+            assert not first.closed
+            active = asyncio.create_task(
+                entity.async_process_audio_stream(_metadata(), _audio_stream(b"ab"))
+            )
+            await second.finished.wait()
+            unload = asyncio.create_task(
+                hass.config_entries.async_unload(mock_config_entry.entry_id)
+            )
+            with pytest.raises(asyncio.CancelledError):
+                await active
+            assert second.closed
+            assert not unload.done()
+    finally:
+        release.set()
+    assert await unload
+    assert first.closed
+
+
+async def test_stt_close_failure_preserves_final_text(
+    hass, mock_config_entry, mock_init_component, caplog
+):
+    """Failure after a complete transcript is consumed and safely logged."""
+    entity = hass.data[stt.DOMAIN].get_entity(ENTITY_ID)
+    entity.model = REALTIME_STT_MODEL
+    socket = Socket()
+    socket.close = AsyncMock(side_effect=OSError("private-data"))
+    mock_init_component.audio.realtime.connect = AsyncMock(
+        return_value=connection(socket)
+    )
+    caplog.set_level(logging.DEBUG, logger="custom_components.mistral_conversation")
+    result = await entity.async_process_audio_stream(_metadata(), _audio_stream(b"ab"))
+    assert result == stt.SpeechResult("Hello", stt.SpeechResultState.SUCCESS)
+    assert mock_config_entry.runtime_data.last_update_success
+    assert await hass.config_entries.async_unload(mock_config_entry.entry_id)
+    assert "connection cleanup failed" in caplog.text
+    assert "private-data" not in caplog.text
+
+
+@pytest.mark.parametrize("final_events", [[], [_done("  ")]])
+async def test_stt_never_returns_partial_text(hass, mock_init_component, final_events):
+    """The fast path still requires a valid final transcript."""
+    entity = hass.data[stt.DOMAIN].get_entity(ENTITY_ID)
+    entity.model = REALTIME_STT_MODEL
+    socket = Socket(
+        [{"type": "transcription.text.delta", "text": "partial"}, *final_events]
+    )
+    mock_init_component.audio.realtime.connect = AsyncMock(
+        return_value=connection(socket)
+    )
+    result = await entity.async_process_audio_stream(_metadata(), _audio_stream(b"ab"))
+    assert result == stt.SpeechResult(None, stt.SpeechResultState.ERROR)
+    assert socket.closed
+
+
+async def test_stt_caller_cancellation_closes_upload(hass, mock_init_component):
+    """Cancelling Assist still stops the supervised request and its uploader."""
+    entity = hass.data[stt.DOMAIN].get_entity(ENTITY_ID)
+    entity.model = REALTIME_STT_MODEL
+    socket = Socket()
+    mock_init_component.audio.realtime.connect = AsyncMock(
+        return_value=connection(socket)
+    )
+    stopped = asyncio.Event()
+
+    async def stream():
+        try:
+            yield bytes(3200)
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    request = asyncio.create_task(
+        entity.async_process_audio_stream(_metadata(), stream())
+    )
+    async with asyncio.timeout(5):
+        await socket.audio_sent.wait()
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+    assert stopped.is_set()
+    assert socket.closed
+
+
 @pytest.mark.parametrize("phase", ["connect", "upload", "final"])
 async def test_stt_unload_cancels_active_realtime_requests(
     hass: HomeAssistant,
@@ -379,7 +490,7 @@ async def test_stt_unload_cancels_active_realtime_requests(
     mock_init_component.audio.realtime.connect = AsyncMock(side_effect=connect)
 
     async def endless_audio():
-        yield b"ab"
+        yield bytes(3200)
         if phase != "final":
             await asyncio.Event().wait()
 

@@ -278,9 +278,10 @@ Existing entities keep **Default for transcription mode**: pipeline language in
 Batch and automatic detection in Realtime. This choice remains available until
 you select another language setting.
 
-Assist determines when speech ends, and the integration waits for the final
-transcript before starting the
-conversation agent. Turn-detection events do not discard trailing words.
+Assist determines when speech ends. Realtime sends audio in 100 ms blocks
+and sends any remaining audio at the end of the command. Assist can start
+processing the final transcript while the connection closes in the background.
+Turn-detection events do not discard trailing words.
 A failed Realtime request is not retried through Batch.
 
 Manual mode selection supports custom models and still respects known

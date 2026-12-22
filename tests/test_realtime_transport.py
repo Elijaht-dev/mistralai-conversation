@@ -1,6 +1,7 @@
 """Exercise the connection adapter with the socket as the only mocked boundary."""
 
 import asyncio
+import base64
 import json
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock
@@ -80,6 +81,71 @@ async def test_transport_uses_verified_tls_and_sdk_messages(transport):
         "sample_rate": 16000,
     }
     assert "language" not in socket.sent[0]["session"]
+    assert socket.closed
+
+
+@pytest.mark.parametrize("remainder_size", [0, 378])
+async def test_realtime_coalesces_pcm_during_capture(transport, remainder_size):
+    """Full frames reach the wire during capture and any tail precedes flush."""
+    client, socket, _ = transport
+    first = b"a" * 800
+    second = b"b" * 2400
+    partial = b"c" * 250
+    oversized = b"d" * (6400 - len(partial) + remainder_size)
+    pcm = first + second + partial + oversized
+
+    def appends():
+        return [
+            base64.b64decode(message["audio"])
+            for message in socket.sent
+            if message["type"] == "input_audio.append"
+        ]
+
+    async def captured_audio():
+        yield first
+        yield b""
+        assert not appends()
+        yield second
+        assert appends() == [pcm[:3200]]
+        yield partial
+        yield oversized
+        assert appends() == [pcm[:3200], pcm[3200:6400], pcm[6400:9600]]
+        assert not socket.finished.is_set()
+
+    assert (
+        await async_transcribe_realtime(client, REALTIME_STT_MODEL, captured_audio())
+        == "Hello"
+    )
+    expected_frames = [pcm[index : index + 3200] for index in range(0, len(pcm), 3200)]
+    assert [message["type"] for message in socket.sent] == [
+        "session.update",
+        *(["input_audio.append"] * len(expected_frames)),
+        "input_audio.flush",
+        "input_audio.end",
+    ]
+    assert appends() == expected_frames
+
+
+async def test_realtime_checks_input_limit_before_sending_overflow(
+    transport, monkeypatch
+):
+    """A chunk that would complete a frame past the limit is rejected in full."""
+    client, socket, _ = transport
+    monkeypatch.setattr(
+        "custom_components.mistral_conversation.api.MAX_STT_AUDIO_BYTES", 6400
+    )
+    frame = b"a" * 3200
+
+    with pytest.raises(RealtimeError, match="local size limit"):
+        await async_transcribe_realtime(
+            client, REALTIME_STT_MODEL, audio(frame + b"ab", b"c" * 3199)
+        )
+
+    assert [message["type"] for message in socket.sent] == [
+        "session.update",
+        "input_audio.append",
+    ]
+    assert base64.b64decode(socket.sent[1]["audio"]) == frame
     assert socket.closed
 
 

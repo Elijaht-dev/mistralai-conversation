@@ -111,6 +111,13 @@ Realtime is selected. Assist owns end-of-speech; Realtime turn events are
 advisory and the final transcript is required. Failures do not trigger a retry
 through another endpoint.
 
+Realtime STT groups incoming PCM into 3,200-byte frames (100 ms) and sends
+the final partial frame before flushing and ending input. Only a nonempty
+final transcript received after a successful upload can reach Assist. The
+entity tracks the request through WebSocket closure. Unload cancels active
+requests and waits for pending closures. A late cleanup failure cannot
+invalidate a delivered transcript.
+
 New STT entities follow the Assist pipeline language in both modes. Each entity
 can instead use automatic language detection or a fixed supported language.
 Assist metadata accepts both base language codes and their listed regional
@@ -241,6 +248,27 @@ checksum-verified libjpeg-turbo 3.2.1. Setup and commands are in
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Recorded validation
+
+### Version 1.6.0 validation
+
+Local suites passed 804 tests on HA 2026.11.3 and 761 on each of HA 2026.10.4
+and 2026.7.4, with 43 evaluation skips on each older version. Branch coverage
+ranged from 88.56% to 92.16%.
+
+On a backed-up HA 2026.12.3 instance, eight synthetic French commands went
+through Assist using Voxtral Mini Transcribe Realtime 3.1 on Global. The median
+time from `stt-vad-end` to `stt-end` fell from 1,232 ms to 177 ms. All eight
+normalized transcripts matched the expected words in both runs. The baseline
+was 1.4.0 with the same Realtime transport as 1.5.0. This measures the STT
+stage only. Physical satellites, microphones and speakers were not tested.
+
+Live checks also passed Mini and Small Batch transcription, Realtime
+cancellation and recovery, Standard and Realtime TTS retrieval and decoding
+with a saved voice, Assist streaming, local-intent follow-ups, a read-only
+tool, structured data, evaluation and image generation with and without a
+reference. A separate Files API check confirmed download and deletion.
+Temporary entities and pipelines were removed. The saved settings and
+pipelines matched their original snapshots.
 
 ### Version 1.5.0 validation
 

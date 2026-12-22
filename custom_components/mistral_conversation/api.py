@@ -7,7 +7,7 @@ import base64
 import binascii
 import json
 import re
-from collections.abc import AsyncGenerator, AsyncIterable
+from collections.abc import AsyncGenerator, AsyncIterable, Callable
 from contextlib import aclosing, asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -34,6 +34,7 @@ from mistralai.client.models_ import Models  # noqa: F401
 from mistralai.extra.exceptions import RealtimeTranscriptionException
 from mistralai.extra.realtime.connection import (
     RealtimeConnection,
+    RealtimeEvent,
     UnknownRealtimeEvent,
     parse_realtime_event,
 )
@@ -366,25 +367,44 @@ async def _connect_realtime(
 async def _send_realtime_audio(
     connection: RealtimeConnection, stream: AsyncIterable[bytes]
 ) -> None:
-    """Send bounded PCM chunks without retaining the recording."""
+    """Send 100 ms PCM frames, buffering only a partial frame across chunks."""
+    frame_size = 3200  # 100 ms of 16 kHz mono signed 16-bit PCM
+    pending = bytearray()
     size = 0
     async for chunk in stream:
-        size += len(chunk)
+        chunk_size = len(chunk)
+        size += chunk_size
         if size > MAX_STT_AUDIO_BYTES:
             raise RealtimeError("STT audio exceeded the local size limit")
-        if chunk:
-            await connection.send_audio(chunk)
+
+        offset = 0
+        if pending:
+            offset = min(frame_size - len(pending), chunk_size)
+            pending.extend(chunk[:offset])
+            if len(pending) < frame_size:
+                continue
+            await connection.send_audio(bytes(pending))
+            pending.clear()
+
+        while offset + frame_size <= chunk_size:
+            end = offset + frame_size
+            await connection.send_audio(chunk[offset:end])
+            offset = end
+        pending.extend(chunk[offset:])
+
     if not size:
         raise RealtimeError("STT audio was empty")
+    if pending:
+        await connection.send_audio(bytes(pending))
     await connection.flush_audio()
     await connection.end_audio()
 
 
 async def _receive_realtime_text(
-    connection: RealtimeConnection, sender: asyncio.Task[None]
+    events: AsyncIterable[RealtimeEvent], sender: asyncio.Task[None]
 ) -> str:
     """Require a well-formed final response after all audio has been sent."""
-    async for event in connection:
+    async for event in events:
         if isinstance(event, UnknownRealtimeEvent):
             raise RealtimeError("Invalid Realtime transcription event")
         if isinstance(event, models.RealtimeTranscriptionError):
@@ -401,12 +421,22 @@ async def _receive_realtime_text(
 
 
 async def _transcribe_realtime(
-    client: Mistral, model: str, stream: AsyncIterable[bytes], *, language: str | None
+    client: Mistral,
+    model: str,
+    stream: AsyncIterable[bytes],
+    *,
+    language: str | None,
+    on_final: Callable[[str], None] | None,
 ) -> str:
     """Supervise upload and download so neither can mask the other's failure."""
-    async with _connect_realtime(client, model, language=language) as connection:
+    # The SDK event generator closes the socket in its finally block. Own its
+    # lifetime here so the supervisor also waits for the closing handshake.
+    async with (
+        _connect_realtime(client, model, language=language) as connection,
+        aclosing(cast(AsyncGenerator[RealtimeEvent], connection.events())) as events,
+    ):
         sender = asyncio.create_task(_send_realtime_audio(connection, stream))
-        receiver = asyncio.create_task(_receive_realtime_text(connection, sender))
+        receiver = asyncio.create_task(_receive_realtime_text(events, sender))
         try:
             done, _ = await asyncio.wait(
                 (sender, receiver), return_when=asyncio.FIRST_COMPLETED
@@ -417,7 +447,10 @@ async def _transcribe_realtime(
             # forwarding cancellation keeps it on this supervisor; finally
             # explicitly cancels and retrieves both tasks' outcomes.
             await asyncio.wait((receiver,))
-            return receiver.result()
+            text = receiver.result()
+            if on_final is not None:
+                on_final(text)
+            return text
         finally:
             sender.cancel()
             receiver.cancel()
@@ -430,11 +463,14 @@ async def async_transcribe_realtime(
     stream: AsyncIterable[bytes],
     *,
     language: str | None = None,
+    on_final: Callable[[str], None] | None = None,
 ) -> str:
-    """Transcribe a bounded Assist PCM stream using the official Realtime SDK."""
+    """Notify Assist of validated final text before waiting for socket closure."""
     try:
         async with asyncio.timeout(REQUEST_TIMEOUT_MS / 1000):
-            return await _transcribe_realtime(client, model, stream, language=language)
+            return await _transcribe_realtime(
+                client, model, stream, language=language, on_final=on_final
+            )
     except (
         RealtimeTranscriptionException,
         WebSocketException,

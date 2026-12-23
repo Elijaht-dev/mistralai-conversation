@@ -6,6 +6,7 @@ import asyncio
 import base64
 import io
 import json
+import logging
 import wave
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -321,6 +322,7 @@ async def test_voice_resolution_is_bounded_and_cancellable(
     [
         {"type": "error", "error": {"code": 401, "message": "private"}},
         {"type": "session.updated", "session": session(voice="other")},
+        {"type": "session.updated", "session": session(voice="")},
         {"type": "session.updated", "session": session(voice=None)},
         {
             "type": "session.updated",
@@ -331,14 +333,44 @@ async def test_voice_resolution_is_bounded_and_cancellable(
         {"type": "session.updated", "session": session(response_format="wav")},
         {"type": "session.updated", "session": session(streaming_mode="long_form")},
         {"type": "session.updated", "session": session(is_ref_audio=True)},
+        {"type": "session.updated", "session": session(is_ref_audio=True, voice="")},
     ],
 )
-async def test_configuration_ack_before_sending_text(speech_transport, ack):
+async def test_configuration_ack_before_sending_text(speech_transport, ack, caplog):
     client, socket, _ = speech_transport
     socket.ack = ack
-    with pytest.raises(SpeechStreamError):
+    with (
+        caplog.at_level(logging.DEBUG, logger="custom_components.mistral_conversation"),
+        pytest.raises(SpeechStreamError),
+    ):
         await collect(client)
     assert [m["type"] for m in socket.sent] == ["session.update"]
+    assert "session update rejected" in caplog.text
+    assert "private" not in caplog.text
+    assert "test-voice" not in caplog.text
+    assert socket.closed
+
+
+@pytest.mark.parametrize("omit_voice", [False, True])
+async def test_provider_resolved_ref_audio_voice_ack_is_accepted(
+    speech_transport, omit_voice, caplog
+):
+    """Named-slug presets and saved voices may be acknowledged as ref_audio."""
+    client, socket, _ = speech_transport
+    updated = session(response_format="wav", is_ref_audio=True, voice=None)
+    if omit_voice:
+        updated.pop("voice")
+    socket.ack = {"type": "session.updated", "session": updated}
+    with caplog.at_level(
+        logging.DEBUG, logger="custom_components.mistral_conversation"
+    ):
+        assert await collect(client, text("Secret spoken text"), "wav") == b"audio"
+    assert socket.sent[0]["session"]["voice"] == "test-voice"
+    assert socket.sent[0]["session"]["response_format"] == "wav"
+    client.audio.voices.get_async.assert_not_awaited()
+    assert "voice_ack=ref_audio" in caplog.text
+    assert "test-voice" not in caplog.text
+    assert "Secret spoken text" not in caplog.text
     assert socket.closed
 
 
@@ -807,3 +839,67 @@ async def test_failed_ha_stream_is_not_a_successful_cache(
         _ = [chunk async for chunk in stream.async_stream_result()]
     assert realtime_entity.available
     assert socket.closed
+
+
+async def test_ha_satellite_wav_stream_accepts_ref_audio_voice_ack(
+    hass, realtime_entity, speech_transport, caplog
+):
+    """ESPHome-style WAV streaming works when Mistral acknowledges ref_audio."""
+    _, socket, _ = speech_transport
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(24000)
+        wav.writeframes(b"\x00\x01" * 2400)
+    raw = buffer.getvalue()
+    socket.ack = {
+        "type": "session.updated",
+        "session": session(response_format="wav", is_ref_audio=True, voice=None),
+    }
+    socket.on_append = [delta(raw)]
+    stream = tts.async_create_stream(
+        hass,
+        ENTITY_ID,
+        options={
+            tts.ATTR_PREFERRED_FORMAT: "wav",
+            tts.ATTR_PREFERRED_SAMPLE_RATE: 16000,
+            tts.ATTR_PREFERRED_SAMPLE_CHANNELS: 1,
+            tts.ATTR_PREFERRED_SAMPLE_BYTES: 2,
+        },
+    )
+    with caplog.at_level(
+        logging.DEBUG, logger="custom_components.mistral_conversation"
+    ):
+        stream.async_set_message("Bonjour")
+        converted = b"".join([chunk async for chunk in stream.async_stream_result()])
+    with wave.open(io.BytesIO(converted), "rb") as wav:
+        assert wav.getframerate() == 16000
+        assert wav.getnchannels() == 1
+        assert wav.getsampwidth() == 2
+    integration_logs = "\n".join(
+        record.getMessage()
+        for record in caplog.records
+        if record.name.startswith("custom_components.mistral_conversation")
+    )
+    assert "voice_ack=ref_audio" in integration_logs
+    assert "voice-1" not in integration_logs
+    assert "Bonjour" not in integration_logs
+    assert socket.closed
+
+
+async def test_realtime_tts_debug_logs_sanitize_unrecognized_event_types(
+    speech_transport, caplog
+):
+    """Invalid event type strings are never logged verbatim at debug level."""
+    client, socket, _ = speech_transport
+    socket.on_append = []
+    socket.final = [{"type": "Private Event With Spaces!", "payload": "secret"}]
+    with (
+        caplog.at_level(logging.DEBUG, logger="custom_components.mistral_conversation"),
+        pytest.raises(SpeechStreamError),
+    ):
+        await collect(client)
+    assert "raw_type=<unrecognized>" in caplog.text
+    assert "Private Event" not in caplog.text
+    assert "secret" not in caplog.text

@@ -34,7 +34,18 @@ DEFAULT_STT_MODEL: Final = "voxtral-mini-latest"
 LEGACY_REALTIME_STT_MODEL: Final = "voxtral-mini-transcribe-realtime-2602"
 VOXTRAL_REALTIME_3_1: Final = "voxtral-mini-transcribe-realtime-3-1"
 REALTIME_STT_MODEL: Final = VOXTRAL_REALTIME_3_1
-VOXTRAL_3_1_STREAMING_DELAY_MS: Final = 720
+REALTIME_STT_STREAMING_DELAY_MS: Final = 720
+REALTIME_STT_MODELS: Final[frozenset[str]] = frozenset(
+    {
+        LEGACY_REALTIME_STT_MODEL,
+        "voxtral-mini-realtime-2602",
+        "voxtral-mini-realtime-latest",
+        "voxtral-mini-transcribe-realtime-3-0",
+        "voxtral-mini-transcribe-realtime-3",
+        VOXTRAL_REALTIME_3_1,
+        "voxtral-mini-transcribe-realtime-latest",
+    }
+)
 DEFAULT_TTS_MODEL: Final = "voxtral-mini-tts-2603"
 DEFAULT_NEW_TTS_MODEL: Final = "voxtral-mini-tts-3-1"
 

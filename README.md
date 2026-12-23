@@ -284,9 +284,10 @@ processing the final transcript while the connection closes in the background.
 Turn-detection events do not discard trailing words.
 A failed Realtime request is not retried through Batch.
 
-Voxtral Mini Transcribe Realtime 3.1 uses a 720 ms streaming delay to give
-the model more context during speech. Assist sends the last audio immediately
-when speech ends. Other Realtime models keep their provider defaults.
+Documented Voxtral Realtime models (3.1, 3.0 and 2602, including their
+aliases) request a 720 ms streaming delay to give the model more context
+during speech. Assist sends the last audio immediately when speech ends.
+Unknown and custom Realtime models keep their provider defaults.
 
 Manual mode selection supports custom models and still respects known
 capability restrictions.
@@ -311,7 +312,8 @@ Discovered model mode/format restrictions are checked before synthesis. Custom
 model and voice IDs remain configurable; Mistral must accept them on the chosen
 endpoint. A rejected voice is never replaced automatically.
 Preset UUIDs and their official voice slugs identify the same voice; the saved
-selection is preserved when Mistral acknowledges its corresponding slug.
+selection is preserved whether Mistral acknowledges its corresponding slug or
+resolves it internally as reference audio.
 
 Realtime uses one connection per request and sends the original text deltas,
 including spaces. Failures stop the stream without retrying through Standard.
@@ -402,7 +404,9 @@ logger:
 ```
 
 When a client is created, the debug log shows its region and API URL.
-Reload the integration to check the active endpoint.
+Reload the integration to check the active endpoint. Realtime STT and TTS
+debug logs also record session setup and sanitized failure categories
+without logging voice IDs, spoken text, transcripts or audio.
 
 Avoid verbose SDK or HTTP transport logging in normal operation and redact logs
 before sharing.

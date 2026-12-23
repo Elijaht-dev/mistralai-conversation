@@ -5,6 +5,26 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.6.0b2] - 2026-12-23
+
+### Changed
+
+- Extend the 720 ms Realtime STT streaming delay to all documented Voxtral
+  Realtime models (3.1, 3.0 and 2602, including their aliases). Unknown and
+  custom models keep their provider defaults.
+- Add sanitized debug logs for Realtime STT and TTS session setup and
+  validation or transport failures, excluding voice IDs, prompts, spoken text,
+  transcripts, audio and provider error messages.
+
+### Fixed
+
+- Accept Realtime TTS `session.updated` acknowledgements when Mistral resolves
+  a requested preset or saved voice internally as reference audio
+  (`is_ref_audio=True` with no voice identifier), fixing
+  `Mistral AI returned invalid speech audio` failures on voices such as
+  `Marie - Neutral`
+  ([#129](https://github.com/Elijaht-dev/mistralai-conversation/issues/129)).
+
 ## [1.6.0b1] - 2026-12-22
 
 ### Changed

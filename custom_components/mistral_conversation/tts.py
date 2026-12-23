@@ -432,12 +432,20 @@ class MistralTTSEntity(TextToSpeechEntity, MistralBaseEntity):
         ) as err:
             await self._async_handle_api_error(err)
         except (binascii.Error, ValueError) as err:
+            LOGGER.debug(
+                "Mistral Standard TTS audio decode failed for model %s (error=%s)",
+                self.model,
+                type(err).__name__,
+            )
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
                 translation_key="tts_response_invalid",
             ) from err
 
         if not response_data:
+            LOGGER.debug(
+                "Mistral Standard TTS returned no audio for model %s", self.model
+            )
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
                 translation_key="tts_response_empty",

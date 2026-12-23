@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import json
+import logging
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock
 
@@ -89,13 +90,41 @@ async def test_transport_uses_verified_tls_and_sdk_messages(transport):
 @pytest.mark.parametrize(
     "model",
     [
+        "voxtral-mini-transcribe-realtime-3-1",
         "voxtral-mini-transcribe-realtime-3-0",
+        "voxtral-mini-transcribe-realtime-3",
         "voxtral-mini-transcribe-realtime-2602",
+        "voxtral-mini-realtime-2602",
+        "voxtral-mini-realtime-latest",
+        "voxtral-mini-transcribe-realtime-latest",
+        "VOXTRAL-MINI-TRANSCRIBE-REALTIME-3-0",
+    ],
+)
+async def test_known_voxtral_models_request_streaming_delay(transport, model):
+    """Documented Voxtral Realtime models opt into the 720 ms streaming delay."""
+    client, socket, _ = transport
+    handshake = json.loads(socket.recv.return_value)
+    handshake["session"]["model"] = model
+    updated = {
+        **handshake,
+        "type": "session.updated",
+        "session": {**handshake["session"], "target_streaming_delay_ms": 720},
+    }
+    socket.recv.side_effect = [json.dumps(handshake), json.dumps(updated)]
+    assert await async_transcribe_realtime(client, model, audio(b"ab")) == "Hello"
+    assert socket.sent[0]["session"]["target_streaming_delay_ms"] == 720
+    assert socket.closed
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
         "custom-realtime-model",
+        "ft:custom-realtime",
     ],
 )
 async def test_other_models_keep_provider_streaming_delay(transport, model):
-    """Only the exact Voxtral 3.1 model opts into a streaming delay."""
+    """Unknown and custom models keep their provider streaming delay defaults."""
     client, socket, _ = transport
     handshake = json.loads(socket.recv.return_value)
     handshake["session"]["model"] = model
@@ -339,3 +368,23 @@ async def test_session_configuration_ack_has_setup_deadline(transport, monkeypat
     assert error.value.kind is ApiErrorKind.TIMEOUT
     assert [message["type"] for message in socket.sent] == ["session.update"]
     assert socket.closed
+
+
+async def test_stt_debug_logs_record_safe_failure_metadata(transport, caplog):
+    """STT session rejections log safe metadata without provider error text."""
+    client, socket, _ = transport
+    created = socket.recv.return_value
+    socket.recv.side_effect = [
+        created,
+        json.dumps(
+            {"type": "error", "error": {"code": 422, "message": "private-detail"}}
+        ),
+    ]
+    with (
+        caplog.at_level(logging.DEBUG, logger="custom_components.mistral_conversation"),
+        pytest.raises(RealtimeError, match="configuration"),
+    ):
+        await async_transcribe_realtime(client, REALTIME_STT_MODEL, audio(b"ab"))
+    assert "reason=unexpected_event" in caplog.text
+    assert "error_code=422" in caplog.text
+    assert "private-detail" not in caplog.text

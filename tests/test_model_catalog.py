@@ -46,6 +46,8 @@ def test_speech_mode_and_format_metadata(known, mode, modes, formats, expected):
     [
         (REALTIME_STT_MODEL, "realtime"),
         (LEGACY_REALTIME_STT_MODEL, "realtime"),
+        ("voxtral-mini-realtime-2602", "realtime"),
+        ("voxtral-mini-realtime-latest", "realtime"),
         ("voxtral-mini-transcribe-realtime-3-0", "realtime"),
         ("voxtral-mini-transcribe-3-1", "batch"),
         ("voxtral-small-transcribe-3-1", "batch"),

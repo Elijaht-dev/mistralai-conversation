@@ -118,9 +118,10 @@ entity tracks the request through WebSocket closure. Unload cancels active
 requests and waits for pending closures. A late cleanup failure cannot
 invalidate a delivered transcript.
 
-Only `voxtral-mini-transcribe-realtime-3-1` requests a 720 ms streaming
-delay. The session must confirm that value before the first audio frame.
-Other models omit the parameter.
+Documented Voxtral Realtime models (`3-1`, `3-0`, `3`, `2602` and their
+documented aliases) request a 720 ms streaming delay. The session must
+confirm that value before the first audio frame. Unknown and custom models
+omit the parameter.
 
 New STT entities follow the Assist pipeline language in both modes. Each entity
 can instead use automatic language detection or a fixed supported language.
@@ -141,11 +142,18 @@ HA's incremental text/audio interface to the official SDK speech protocol in
 overrides. Known speech modes and output formats are validated against discovery;
 missing metadata does not prohibit custom models. Voice selection is explicit.
 
-Realtime TTS validates its session acknowledgement and verifies UUID/slug voice
-aliases against the official voice record when the acknowledged identifier
-differs. An unrelated voice is rejected before text upload. Metadata lookup
-shares the 10-second setup deadline and preserves authentication, rate-limit
-and transport error classification.
+Realtime TTS validates its session acknowledgement. When Mistral echoes a
+voice identifier, UUID/slug aliases are verified against the official voice
+record and unrelated voices are rejected before text upload. When Mistral
+resolves a requested preset or saved voice internally into reference audio
+(`is_ref_audio=True` with no voice identifier), that acknowledgement is
+accepted without replacing the saved selection; contradictory states
+(`is_ref_audio=True` alongside a voice string, or `is_ref_audio=False` with
+no voice) still fail closed. Metadata lookup shares the 10-second setup
+deadline and preserves authentication, rate-limit and transport error
+classification. Sanitized debug logs record Realtime STT/TTS setup and failure
+categories without voice IDs, prompts, transcripts, audio or provider error
+text.
 It decodes each base64 delta strictly and requires a final speech event after
 input completion. It then closes the one-generation connection from the client
 side, following the SDK contract. The provider may end TCP without a WebSocket
@@ -252,6 +260,43 @@ checksum-verified libjpeg-turbo 3.2.1. Setup and commands are in
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Recorded validation
+
+### Version 1.6.0b2 validation
+
+Local suites passed 826 tests on HA 2026.11.3 (96.03% total coverage, 92.39%
+branch coverage) and 783 tests on each of HA 2026.10.4 (88.90% branch coverage)
+and HA 2026.7.4 (89.01% branch coverage), with 43 evaluation skips on each
+older version. Ruff formatting/lint, strict mypy on the primary baseline,
+dependency checks and offline HACS validation passed.
+
+In isolated live checks from the HA 2026.12.3 host using Python 3.14, SDK
+3.11.0 and the patched transport on Global, Realtime TTS succeeded across all
+three voice-acknowledgement shapes: `ref_audio` (`Marie - Neutral` WAV on
+`voxtral-mini-tts-3-1` and `3-0`, and the saved preset MP3 on `3-1`),
+UUID-to-slug `alias` MP3, and `exact` slug MP3, while an unknown voice ID
+failed closed with WebSocket close code 1008. Realtime STT confirmed the 720 ms
+streaming delay and transcribed synthetic French audio on
+`voxtral-mini-transcribe-realtime-3-1`, `3-0`, `3`, `2602`,
+`voxtral-mini-realtime-2602` and `voxtral-mini-realtime-latest`. Captured
+integration debug logs excluded API keys, voice IDs, spoken text, transcripts
+and provider close reasons.
+
+After a native backup and verified rollback snapshot on HA 2026.12.3, all 27
+runtime files matched the candidate after a full restart. Live in-HA checks
+passed Realtime TTS with `Marie - Neutral` and ESPHome-style 16 kHz mono
+16-bit WAV conversion on `voxtral-mini-tts-3-1`, `Marie - Neutral` WAV on
+`voxtral-mini-tts-3-0`, Standard and Realtime TTS with the saved preset voice
+including early download closure/recovery and native Assist streaming (first
+audio at 1.83 s before intent completion at 4.74 s), Realtime STT on
+`voxtral-mini-transcribe-realtime-3-0` and `3-1` including cancellation and
+recovery, Mini and Small Batch STT, Conversation with local-intent follow-ups
+and a read-only tool, structured AI Task data, evaluation with PNG and PDF
+attachments, and image generation with and without a reference. Temporary
+entities and pipelines were removed, saved settings and pipelines matched their
+pre-test snapshots, and observed HA logs contained zero integration warnings,
+errors or blocking-call lines. The instance was restored to 1.6.0b1 with
+byte-identical files and settings. Physical satellites, microphones and
+speakers were not tested.
 
 ### Version 1.6.0b1 validation
 

@@ -10,10 +10,10 @@ from .const import (
     CONF_REASONING_EFFORT,
     CONF_TEMPERATURE,
     DEFAULT_NEW_TTS_MODEL,
-    LEGACY_REALTIME_STT_MODEL,
     MISTRAL_5_FLASH,
     MISTRAL_5_NANO,
     REALTIME_STT_MODEL,
+    REALTIME_STT_MODELS,
     REASONING_EFFORT_NONE,
     MistralModel,
 )
@@ -54,16 +54,6 @@ MODEL_PRESETS: dict[ModelUsage, tuple[tuple[str, str], ...]] = {
         ("voxtral-mini-tts-3-0", "Voxtral Mini TTS 3.0"),
     ),
 }
-
-_REALTIME_MODELS = frozenset(
-    {
-        LEGACY_REALTIME_STT_MODEL,
-        REALTIME_STT_MODEL,
-        "voxtral-mini-transcribe-realtime-3-0",
-        "voxtral-mini-transcribe-realtime-3",
-        "voxtral-mini-transcribe-realtime-latest",
-    }
-)
 
 
 def validate_model_options(
@@ -136,7 +126,7 @@ def resolve_transcription_transport(
             if model.audio_transcription:
                 return "batch"
             raise ValueError("Model does not support transcription")
-        return "realtime" if model.id.casefold() in _REALTIME_MODELS else "batch"
+        return "realtime" if model.id.casefold() in REALTIME_STT_MODELS else "batch"
     if known and not (
         model.audio_transcription_realtime
         if mode == "realtime"

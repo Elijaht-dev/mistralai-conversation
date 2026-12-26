@@ -124,10 +124,32 @@ for _name in (
     "TranscriptionStreamDone",
     "CompletionArgs",
     "ConversationResponse",
+    "ConversationEvents",
+    "ConversationUsageInfo",
+    "ResponseStartedEvent",
+    "ResponseDoneEvent",
+    "ResponseErrorEvent",
+    "MessageOutputEvent",
+    "FunctionCallEvent",
+    "FunctionCallEntry",
+    "FunctionResultEntry",
+    "FunctionTool",
+    "Function",
+    "WebSearchTool",
+    "WebSearchPremiumTool",
+    "ToolExecutionStartedEvent",
+    "ToolExecutionDeltaEvent",
+    "ToolExecutionDoneEvent",
+    "AgentHandoffStartedEvent",
+    "AgentHandoffDoneEvent",
     "MessageInputEntry",
     "MessageOutputEntry",
     "TextChunk",
+    "ThinkChunk",
     "ImageURLChunk",
+    "DocumentURLChunk",
+    "ReferenceChunk",
+    "ToolReferenceChunk",
     "ImageGenerationTool",
     "ToolFileChunk",
     "ToolExecutionEntry",
@@ -135,6 +157,8 @@ for _name in (
     "ConversationInputs",
     "ConversationRequest",
     "ConversationRequestTool",
+    "ConversationStreamRequest",
+    "ConversationStreamRequestTool",
     "FilesAPIRoutesDownloadFileRequest",
     "FilesAPIRoutesDeleteFileRequest",
 ):
@@ -394,12 +418,17 @@ def _validate_realtime_stt_session(
         )
         raise RealtimeError("Invalid Realtime session configuration")
     if language is not None and session.language != language:
+        actual_language = (
+            "unset"
+            if session.language is None or isinstance(session.language, Unset)
+            else "other"
+        )
         LOGGER.debug(
             "Mistral Realtime STT session update rejected for model %s "
             "(reason=language_mismatch, expected_language=%s, actual_language=%s)",
             model,
             language,
-            session.language,
+            actual_language,
         )
         raise RealtimeError("Invalid Realtime session configuration")
     if delay_ms is not None and session.target_streaming_delay_ms != delay_ms:

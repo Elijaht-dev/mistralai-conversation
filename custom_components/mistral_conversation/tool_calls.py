@@ -41,20 +41,39 @@ class _PendingToolCall:
     ) -> None:
         """Merge a delta into this pending tool call."""
         if call_id and call_id != "null":
+            if self.id and self.id != call_id:
+                raise ToolCallDecodeError(
+                    f"Mistral returned conflicting IDs for tool call {self.index}"
+                )
             self.id = call_id
         if name:
-            self.name = name
+            self.name = _merge_text_fragment(self.name, name)
 
         if isinstance(arguments, dict):
+            if self.arguments_text:
+                raise ToolCallDecodeError(
+                    f"Mistral mixed argument formats for tool call {self.index}"
+                )
             if self.arguments_object is None:
                 self.arguments_object = {}
-            self.arguments_object.update(arguments)
-        elif isinstance(arguments, str):
+            for key, value in arguments.items():
+                if key in self.arguments_object and not _values_equal(
+                    self.arguments_object[key], value
+                ):
+                    raise ToolCallDecodeError(
+                        f"Conflicting argument values for tool call {self.index}"
+                    )
+                self.arguments_object[key] = value
+        elif isinstance(arguments, str) and arguments:
+            if self.arguments_object is not None:
+                raise ToolCallDecodeError(
+                    f"Mistral mixed argument formats for tool call {self.index}"
+                )
             self.arguments_text = _merge_text_fragment(self.arguments_text, arguments)
 
     def complete(self, id_factory: Callable[[], str]) -> CompletedToolCall:
         """Decode and return the completed tool call."""
-        if not self.name:
+        if not self.name or not self.name.strip():
             raise ToolCallDecodeError(
                 f"Mistral returned tool call {self.index} without a function name"
             )
@@ -67,7 +86,9 @@ class _PendingToolCall:
                 arguments = {}
             else:
                 try:
-                    decoded = json.loads(raw_arguments)
+                    decoded = json.loads(
+                        raw_arguments, object_pairs_hook=_strict_json_object
+                    )
                 except json.JSONDecodeError as err:
                     raise ToolCallDecodeError(
                         f"Invalid arguments for tool {self.name}: {err}"
@@ -85,8 +106,33 @@ class _PendingToolCall:
         )
 
 
+def _values_equal(left: Any, right: Any) -> bool:
+    """Compare JSON-like argument values recursively with strict types."""
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(
+            _values_equal(left[key], right[key]) for key in left
+        )
+    if isinstance(left, list | tuple):
+        return len(left) == len(right) and all(
+            _values_equal(a, b) for a, b in zip(left, right, strict=True)
+        )
+    return bool(left == right)
+
+
+def _strict_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Decode a JSON object while rejecting duplicate keys at any depth."""
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ToolCallDecodeError("Mistral returned duplicate JSON argument keys")
+        result[key] = value
+    return result
+
+
 def _merge_text_fragment(existing: str, fragment: str) -> str:
-    """Merge incremental or cumulative JSON argument text."""
+    """Merge incremental or cumulative streamed name or JSON argument text."""
     if not fragment:
         return existing
     if not existing:
@@ -104,6 +150,7 @@ class ToolCallAccumulator:
     def __init__(self) -> None:
         """Initialize an empty accumulator."""
         self._calls: dict[int, _PendingToolCall] = {}
+        self._index_by_id: dict[str, int] = {}
 
     def add(
         self,
@@ -115,20 +162,34 @@ class ToolCallAccumulator:
     ) -> None:
         """Add one streamed tool-call fragment."""
         normalized_index = index if isinstance(index, int) else 0
+        if call_id and call_id != "null":
+            existing_index = self._index_by_id.get(call_id)
+            if existing_index is not None and existing_index != normalized_index:
+                raise ToolCallDecodeError(
+                    f"Mistral returned a duplicate ID for tool call {normalized_index}"
+                )
         pending = self._calls.setdefault(
             normalized_index, _PendingToolCall(index=normalized_index)
         )
         pending.update(call_id=call_id, name=name, arguments=arguments)
+        if call_id and call_id != "null":
+            self._index_by_id[call_id] = normalized_index
 
     def complete(
         self, id_factory: Callable[[], str] | None = None
     ) -> list[CompletedToolCall]:
         """Return all completed calls in stream order."""
         resolved_id_factory = id_factory or _new_call_id
-        return [
+        completed = [
             self._calls[index].complete(resolved_id_factory)
             for index in sorted(self._calls)
         ]
+        seen_ids: set[str] = set()
+        for call in completed:
+            if call.id in seen_ids:
+                raise ToolCallDecodeError("Mistral returned duplicate tool call IDs")
+            seen_ids.add(call.id)
+        return completed
 
     def __bool__(self) -> bool:
         """Return whether any tool calls have been collected."""

@@ -60,11 +60,33 @@ CONF_REASONING_EFFORT: Final = "reasoning_effort"
 CONF_SAFE_PROMPT: Final = "safe_prompt"
 CONF_TEMPERATURE: Final = "temperature"
 CONF_VOICE_ID: Final = "voice_id"
-CONF_TRANSCRIPTION_MODE: Final = "transcription_mode"
 CONF_TRANSCRIPTION_LANGUAGE: Final = "transcription_language"
+CONF_TRANSCRIPTION_MODE: Final = "transcription_mode"
 CONF_SYNTHESIS_MODE: Final = "synthesis_mode"
 CONF_NORMALIZE_AUDIO: Final = "normalize_audio"
 CONF_TARGET_LOUDNESS: Final = "target_loudness"
+CONF_WEB_SEARCH: Final = "web_search"
+
+type WebSearchMode = Literal["off", "standard", "premium"]
+
+WEB_SEARCH_OFF: Final[WebSearchMode] = "off"
+WEB_SEARCH_STANDARD: Final[WebSearchMode] = "standard"
+WEB_SEARCH_PREMIUM: Final[WebSearchMode] = "premium"
+WEB_SEARCH_MODES: Final[tuple[WebSearchMode, ...]] = (
+    WEB_SEARCH_OFF,
+    WEB_SEARCH_STANDARD,
+    WEB_SEARCH_PREMIUM,
+)
+
+# Curated Ministral 3 models reject Mistral's built-in connectors (HTTP 400
+# code 3004). Unknown and custom model IDs remain configurable.
+UNSUPPORTED_WEB_SEARCH_MODELS: Final[frozenset[str]] = frozenset(
+    {
+        "ministral-3b-2512",
+        "ministral-8b-2512",
+        "ministral-14b-2512",
+    }
+)
 
 type ReasoningEffort = Literal[
     "none",
@@ -107,6 +129,7 @@ DEFAULT_CONVERSATION_OPTIONS = {
     CONF_REASONING_EFFORT: REASONING_EFFORT_NONE,
     CONF_SAFE_PROMPT: False,
     CONF_TEMPERATURE: DEFAULT_TEMPERATURE,
+    CONF_WEB_SEARCH: WEB_SEARCH_OFF,
 }
 
 DEFAULT_AI_TASK_OPTIONS = {

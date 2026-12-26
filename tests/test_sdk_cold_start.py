@@ -12,6 +12,7 @@ import pytest
     [
         "models",
         "chat",
+        "web_search",
         "voices",
         "stt",
         "tts",

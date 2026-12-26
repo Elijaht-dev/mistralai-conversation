@@ -48,6 +48,8 @@ region and preserves explicit choices. The SDK server is restricted to Global,
 EU or US for both credential validation and the shared client. Realtime STT and
 TTS derive their WebSocket hosts from that client. An invalid server value
 stops client creation. Regional failures never trigger a retry on Global.
+Configuration migration 1.9 materializes `web_search: "off"` for existing
+Conversation subentries while preserving any explicit saved value.
 
 ### Models, conversation and tools
 
@@ -88,6 +90,23 @@ stops client creation. Regional failures never trigger a retry on Global.
 - Conversation replay omits external tool calls and their matched results
   while preserving user messages, replies and ordinary tool exchanges.
   Home Assistant's original chat log is not modified.
+- Conversation web search is opt-in (`off` by default) and available only on
+  Global. Leaving it disabled keeps Chat Completions and prompt caching
+  unchanged. When set to `standard` or `premium` on Global, Conversation routes
+  through `client.beta.conversations.start_stream_async` with `store=False`,
+  appends plain-spoken guidance once per request (without modifying saved
+  prompts or `ChatLog`), reserves one of the 128 declared tool slots for the
+  connector, replays stateless entries (excluding external tool pairs and
+  signed Chat Completions `ThinkChunk` payloads), enforces unambiguous call
+  identities, `FunctionCallEvent` confirmation status and terminal
+  `ResponseDoneEvent` completion before executing streamed/parallel Home
+  Assistant `FunctionTool` calls, ignores non-text citation chunks, fails
+  closed on blank or reasoning-only replies, and traces numeric
+  `connector_tokens`/`web_search_calls` without logging queries, search
+  results or unknown connector names. Incompatible settings (`safe_prompt=True`
+  or known unsupported Ministral 3 models) fail closed locally. On regional
+  endpoints, saved web-search choices are preserved and inactive without
+  retrying on Global.
 - Structured AI Task data uses native JSON-schema output.
 - AI Task evaluation is available on HA 2026.11 or newer and uses the entity's
   configured data model. Each request runs without tools or shared chat history.
@@ -260,6 +279,59 @@ checksum-verified libjpeg-turbo 3.2.1. Setup and commands are in
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Recorded validation
+
+### Version 1.6.0 validation
+
+Automated validation completed on 2026-12-26 under Python 3.14.7 with Mistral
+SDK 3.11.0. Ruff formatting and lint, strict mypy on the primary baseline,
+dependency checks, English/French translation parity and offline HACS
+validation passed.
+
+| Home Assistant | Tests passed / skipped | Total coverage | Branch coverage |
+| --- | --- | --- | --- |
+| 2026.11.3 | 883 / 0 | 96.44% | 93.26% |
+| 2026.10.4 | 840 / 43 | 94.07% | 90.72% |
+| 2026.7.4 | 840 / 43 | 94.16% | 90.81% |
+
+Older HA baselines skip the 43 AI Task evaluation tests because that API
+requires HA 2026.11. Automated suites cover stateless Conversations web search
+(standard and premium), plain-spoken hint scoping, connector tool-slot
+reservation within the 128-tool cap, confirmation-status validation,
+post-completion and truncated-stream rejection, unambiguous call identity and
+fragmented-name assembly, recursive argument conflict detection, blank and
+reasoning-only rejection, Chat Completions/Conversations history switching,
+Global/EU/US round-trip preservation, migration 1.9, Realtime STT buffering and
+720 ms delay, and Realtime TTS `is_ref_audio` voice acknowledgements.
+
+After a native backup and SHA-256 rollback snapshot on Home Assistant 2026.12.3
+(Global), all 28 installed runtime files matched the 1.6.0 candidate after a
+full restart, preserving saved settings and Assist pipelines. Live in-HA checks
+passed:
+
+- Conversation web search (`mistral-5-nano`, `standard`): config flow rejected
+  `safe_prompt=True` and `ministral-8b-2512`; live French search succeeded in
+  4,266 ms with no source lines, raw URLs, markdown links or bracketed citation
+  IDs in spoken text; stateless follow-up succeeded (2,031 ms); live read-only
+  Assist `GetDateTime` tool round trip succeeded (2,734 ms).
+- Conversation (Chat Completions): fresh turn, follow-ups after one and two
+  local intents, read-only Assist tool round trip, structured AI Task data,
+  native evaluation (`noul`, `choice`, `score`) and PNG/PDF evaluation media.
+- Speech: Batch Mini/Small STT, Realtime STT on `voxtral-mini-transcribe-realtime-3-0`
+  and `3-1` with cancellation and recovery, Standard and Realtime TTS with the
+  saved voice (including early download close/recovery and native Assist
+  streaming with first audio at 2.16 s before intent completion at 6.72 s), and
+  Realtime TTS with `Marie - Neutral` WAV on `3-1` (16 kHz mono 16-bit
+  ESPHome-style conversion) and `3-0`.
+- Image generation: text-only and reference image generation with HA media
+  retrieval.
+
+Temporary entities, pipelines and media were removed, saved configuration and
+pipelines matched their pre-test snapshots, and observed HA logs contained zero
+integration warnings, errors or blocking-call lines. Independent ESPHome
+satellite confirmation was reported on issues #126 (1.6.0b1 post-VAD latency
+~0.20 s) and #129 (1.6.0b2 Realtime TTS playback); physical satellites,
+microphones and speakers were not tested directly on this host, and US audio
+requests were not tested.
 
 ### Version 1.6.0b2 validation
 

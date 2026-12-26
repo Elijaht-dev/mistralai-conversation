@@ -109,6 +109,7 @@ def mock_mistral_client() -> MagicMock:
     client.beta = MagicMock()
     client.beta.conversations = MagicMock()
     client.beta.conversations.start_async = AsyncMock()
+    client.beta.conversations.start_stream_async = AsyncMock()
     client.files = MagicMock()
     client.files.download_async = AsyncMock()
     client.files.delete_async = AsyncMock()

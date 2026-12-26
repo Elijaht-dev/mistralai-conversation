@@ -24,6 +24,7 @@ from .const import (
     CONF_TEMPERATURE,
     CONF_TRANSCRIPTION_LANGUAGE,
     CONF_TRANSCRIPTION_MODE,
+    CONF_WEB_SEARCH,
     DEFAULT_AI_TASK_NAME,
     DEFAULT_AI_TASK_OPTIONS,
     DEFAULT_CONVERSATION_OPTIONS,
@@ -41,6 +42,7 @@ from .const import (
     SUBENTRY_TYPE_CONVERSATION,
     SUBENTRY_TYPE_STT,
     SUBENTRY_TYPE_TTS,
+    WEB_SEARCH_OFF,
 )
 from .coordinator import MistralConfigEntry, MistralCoordinator
 
@@ -305,12 +307,23 @@ async def async_migrate_entry(
         (6, _migrate_synthesis_mode),
         (7, _migrate_transcription_language),
         (8, _migrate_region),
+        (9, _migrate_web_search),
     ):
         if entry.minor_version < minor_version:
             migrate(hass, entry)
             hass.config_entries.async_update_entry(entry, minor_version=minor_version)
 
     return True
+
+
+def _migrate_web_search(hass: HomeAssistant, entry: MistralConfigEntry) -> None:
+    """Keep web search disabled on existing Conversation entities."""
+    for subentry in entry.subentries.values():
+        if subentry.subentry_type != SUBENTRY_TYPE_CONVERSATION:
+            continue
+        data = dict(subentry.data)
+        data.setdefault(CONF_WEB_SEARCH, WEB_SEARCH_OFF)
+        hass.config_entries.async_update_subentry(entry, subentry, data=data)
 
 
 def _migrate_region(hass: HomeAssistant, entry: MistralConfigEntry) -> None:

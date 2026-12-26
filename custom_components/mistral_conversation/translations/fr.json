@@ -126,7 +126,10 @@
         "model_reasoning_effort": "Ce modèle ne prend pas en charge ce réglage. Vérifiez le champ Raisonnement avant d’enregistrer.",
         "model_temperature": "Réglez la température sur 1 pour Mistral 5 Nano et Flash.",
         "model_no_tools": "Le modèle sélectionné n'indique pas prendre en charge les appels de fonction. Désélectionnez les API Home Assistant ou choisissez un autre modèle.",
-        "model_no_chat": "Le modèle sélectionné ne prend pas en charge les conversations."
+        "model_no_chat": "Le modèle sélectionné ne prend pas en charge les conversations.",
+        "model_no_web_search": "Le modèle sélectionné ne prend pas en charge la recherche web intégrée de Mistral. Choisissez un autre modèle ou désactivez la recherche web.",
+        "web_search_safe_prompt": "Désactivez le message de sécurité Mistral pour utiliser la recherche web. L’API Conversations de Mistral ne prend pas en charge cette option.",
+        "web_search_invalid": "Sélectionnez une option de recherche web prise en charge."
       },
       "initiate_flow": {
         "reconfigure": "Reconfigurer l'agent de conversation",
@@ -142,7 +145,8 @@
             "prompt": "Instructions",
             "reasoning_effort": "Raisonnement",
             "safe_prompt": "Activer le message de sécurité Mistral",
-            "temperature": "Température"
+            "temperature": "Température",
+            "web_search": "Recherche web"
           },
           "data_description": {
             "llm_hass_api": "Sélectionnez les API d'outils Home Assistant que le modèle peut utiliser. Laissez vide pour discuter uniquement.",
@@ -152,7 +156,8 @@
             "prompt": "Instructions données au modèle. Les modèles de texte Home Assistant sont pris en charge.",
             "reasoning_effort": "Automatique utilise le réglage du fournisseur. Les modèles au raisonnement fixe appliquent leur seul comportement possible à l’enregistrement.",
             "safe_prompt": "Demander à Mistral d'ajouter son message de sécurité avant la conversation.",
-            "temperature": "Une valeur faible donne des réponses plus prévisibles ; une valeur élevée les rend plus variées."
+            "temperature": "Une valeur faible donne des réponses plus prévisibles ; une valeur élevée les rend plus variées.",
+            "web_search": "Autoriser Mistral à effectuer des recherches sur le web via l’API Conversations (Global uniquement, indisponible en UE/US). Facturé en plus des jetons (30 $ / 1 000 recherches en Standard, 50 $ / 1 000 en Premium). Désactivez le message de sécurité Mistral pour l’activer."
           },
           "description": "Configurez le modèle Mistral et les outils Home Assistant qu'il peut utiliser.",
           "title": "Agent de conversation Mistral"
@@ -401,6 +406,15 @@
     },
     "invalid_region": {
       "message": "Zone de traitement invalide. Reconfigurez le compte Mistral AI dans les options avancées."
+    },
+    "model_no_web_search": {
+      "message": "Le modèle {model} ne prend pas en charge la recherche web intégrée de Mistral. Reconfigurez l’entité pour choisir un autre modèle ou désactiver la recherche web."
+    },
+    "web_search_safe_prompt": {
+      "message": "Désactivez le message de sécurité Mistral pour utiliser la recherche web. L’API Conversations de Mistral ne prend pas en charge cette option."
+    },
+    "web_search_invalid": {
+      "message": "Le réglage de recherche web enregistré est invalide. Reconfigurez l’entité."
     }
   },
   "issues": {
@@ -480,6 +494,13 @@
       "options": {
         "standard": "Standard",
         "realtime": "Temps réel"
+      }
+    },
+    "web_search": {
+      "options": {
+        "off": "Désactivée",
+        "standard": "Standard (30 $ / 1 000 recherches)",
+        "premium": "Premium (50 $ / 1 000 recherches)"
       }
     },
     "transcription_language": {

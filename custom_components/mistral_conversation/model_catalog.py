@@ -8,13 +8,18 @@ from homeassistant.const import CONF_LLM_HASS_API, CONF_MODEL
 from .const import (
     CONF_MAX_TOKENS,
     CONF_REASONING_EFFORT,
+    CONF_SAFE_PROMPT,
     CONF_TEMPERATURE,
+    CONF_WEB_SEARCH,
     DEFAULT_NEW_TTS_MODEL,
     MISTRAL_5_FLASH,
     MISTRAL_5_NANO,
     REALTIME_STT_MODEL,
     REALTIME_STT_MODELS,
     REASONING_EFFORT_NONE,
+    UNSUPPORTED_WEB_SEARCH_MODELS,
+    WEB_SEARCH_MODES,
+    WEB_SEARCH_OFF,
     MistralModel,
 )
 from .reasoning import invalid_temperature, reasoning_error
@@ -56,10 +61,19 @@ MODEL_PRESETS: dict[ModelUsage, tuple[tuple[str, str], ...]] = {
 }
 
 
+def web_search_model_unsupported(model: MistralModel) -> bool:
+    """Return whether a model is known to reject Mistral built-in connectors."""
+    return any(
+        model.matches(unsupported) for unsupported in UNSUPPORTED_WEB_SEARCH_MODELS
+    )
+
+
 def validate_model_options(
     model: MistralModel,
     known: bool,
     options: Mapping[str, Any],
+    *,
+    supports_web_search: bool = True,
 ) -> dict[str, str]:
     """Validate options against advertised model capabilities."""
     errors: dict[str, str] = {}
@@ -71,6 +85,16 @@ def validate_model_options(
         errors[CONF_REASONING_EFFORT] = error
     if invalid_temperature(model, options.get(CONF_TEMPERATURE)):
         errors[CONF_TEMPERATURE] = "model_temperature"
+
+    web_search = options.get(CONF_WEB_SEARCH, WEB_SEARCH_OFF)
+    if supports_web_search and web_search != WEB_SEARCH_OFF:
+        if web_search not in WEB_SEARCH_MODES:
+            errors[CONF_WEB_SEARCH] = "web_search_invalid"
+        else:
+            if options.get(CONF_SAFE_PROMPT, False):
+                errors[CONF_SAFE_PROMPT] = "web_search_safe_prompt"
+            if web_search_model_unsupported(model) and CONF_MODEL not in errors:
+                errors[CONF_MODEL] = "model_no_web_search"
 
     if not known:
         return errors

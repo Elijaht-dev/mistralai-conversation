@@ -21,6 +21,7 @@ from .const import (
     CONF_TRANSCRIPTION_MODE,
     DOMAIN,
     SUBENTRY_TYPE_AI_TASK,
+    SUBENTRY_TYPE_CONVERSATION,
     SUBENTRY_TYPE_STT,
     SUBENTRY_TYPE_TTS,
     MistralModel,
@@ -40,7 +41,12 @@ else:
 
 
 def _compatible(
-    subentry: ConfigSubentry, field: str, model: MistralModel, known: bool
+    subentry: ConfigSubentry,
+    field: str,
+    model: MistralModel,
+    known: bool,
+    *,
+    supports_web_search: bool = True,
 ) -> bool:
     """Apply the same capability checks to suggestions and submitted IDs."""
     if model.deprecation is not None:
@@ -58,7 +64,14 @@ def _compatible(
     if subentry.subentry_type == SUBENTRY_TYPE_TTS:
         mode = subentry.data.get(CONF_SYNTHESIS_MODE, "standard")
         return speech_model_error(model, known, mode) is None
-    return not validate_model_options(model, known, subentry.data)
+    return not validate_model_options(
+        model,
+        known,
+        subentry.data,
+        supports_web_search=(
+            subentry.subentry_type == SUBENTRY_TYPE_CONVERSATION and supports_web_search
+        ),
+    )
 
 
 class DeprecatedModelRepairFlow(RepairsFlow):
@@ -119,7 +132,10 @@ class DeprecatedModelRepairFlow(RepairsFlow):
 
         def allowed(model_id: str) -> bool:
             return bool(model_id) and _compatible(
-                subentry, self._field, *coordinator.get_model_info(model_id)
+                subentry,
+                self._field,
+                *coordinator.get_model_info(model_id),
+                supports_web_search=coordinator.supports_web_search,
             )
 
         errors: dict[str, str] = {}
@@ -138,7 +154,13 @@ class DeprecatedModelRepairFlow(RepairsFlow):
         options = [
             SelectOptionDict(value=model.id, label=model.label)
             for model in coordinator.data or []
-            if _compatible(subentry, self._field, model, True)
+            if _compatible(
+                subentry,
+                self._field,
+                model,
+                True,
+                supports_web_search=coordinator.supports_web_search,
+            )
         ]
         field = vol.Required(CONF_MODEL)
         replacement = (current.replacement_model or "").strip()

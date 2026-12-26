@@ -19,9 +19,10 @@ release requirements. User configuration is covered in [README.md](README.md).
 ### Lifecycle and compatibility
 
 Home Assistant 2026.7.4 is the supported minimum. The runtime pins Mistral SDK
-3.11.0. CI tests HA 2026.11.3 with Core's HTTPX2 2.14.0 pin. Older HA versions
-install HTTPX2 through the SDK's dependency. CI tests those baselines with
-HTTPX2 2.16.0, which resolved in clean installations.
+3.11.0. CI tests the current primary Home Assistant baseline (`requirements_test.txt`,
+currently HA 2026.12.3 with Core's HTTPX2 2.14.0 pin) alongside older compatibility
+baselines. Older HA versions install HTTPX2 through the SDK's dependency. CI
+tests those baselines with HTTPX2 2.16.0, which resolved in clean installations.
 
 HA 2026.11 supplies the shared HTTPX2 client. Older supported versions use an
 owned HTTPX2 client per account with HA's verified TLS context. Setup failures,
@@ -266,13 +267,15 @@ HACS validation and Hassfest. Public repositories also run the official HACS
 validator. Strict mypy runs on the primary HA baseline. Branch coverage must
 remain at or above 85%.
 
-CI runs one pinned environment per HA baseline. The primary environment uses
-the official HA fixtures at the release source commit. Older baselines use their
-matching fixture packages. Fresh-process tests enable HA's blocking-call detector
-and exercise the real SDK with mocked HTTP and local TLS transports.
+CI runs one pinned environment per HA baseline. The primary environment tracks
+matching PyPI `homeassistant` and `pytest-homeassistant` releases through
+Dependabot (`requirements_test.txt`) without hardcoding the version in
+`.github/workflows/validate.yml`. Older baselines use their matching fixture
+packages. Fresh-process tests enable HA's blocking-call detector and exercise
+the real SDK with mocked HTTP and local TLS transports.
 Normal tests and CI never call the live Mistral API.
 
-The primary test baseline is HA 2026.11.3 with its matching official fixtures.
+The primary test baseline is currently HA 2026.12.3 with `pytest-homeassistant==2026.12.3`.
 Test environments pin mypy 2.4.1, Ruff 0.17.6 and Mutagen 1.48.1.
 The test environment pins PyTurboJPEG 2.6.1. A real JPEG encode/decode test uses
 checksum-verified libjpeg-turbo 3.2.1. Setup and commands are in

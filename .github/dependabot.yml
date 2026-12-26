@@ -16,12 +16,14 @@ updates:
       home-assistant-test-baseline:
         patterns:
           - homeassistant
+          - pytest-homeassistant
           - pytest-homeassistant-custom-component
       test-and-lint-tools:
         patterns:
           - "*"
         exclude-patterns:
           - homeassistant
+          - pytest-homeassistant
           - pytest-homeassistant-custom-component
           - httpx2
           - mistralai

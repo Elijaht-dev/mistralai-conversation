@@ -18,22 +18,25 @@ concurrency:
 
 jobs:
   quality:
-    name: Python quality and tests (HA ${{ matrix.ha }}, HTTPX2 ${{ matrix.httpx2 }})
+    name: Python quality and tests (${{ matrix.label }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
-          - ha: "2026.11.3"
-            httpx2: "2.14.0"
+          - id: ha-current
+            label: HA current
             requirements: requirements_test.txt
-          - ha: "2026.10.4"
-            httpx2: "2.16.0"
+            primary: true
+          - id: ha-2026-10
+            label: HA 2026.10.4, HTTPX2 2.16.0
             requirements: requirements_test_2026_10.txt
-          - ha: "2026.7.4"
-            httpx2: "2.16.0"
+            primary: false
+          - id: ha-2026-7
+            label: HA 2026.7.4, HTTPX2 2.16.0
             requirements: requirements_test_2026_7.txt
+            primary: false
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -50,6 +53,26 @@ jobs:
 
       - name: Check dependency compatibility
         run: python -m pip check
+
+      - name: Log resolved baseline versions
+        run: |
+          python - <<'PYEOF'
+          from importlib.metadata import PackageNotFoundError, version
+
+          resolved = []
+          for pkg in (
+              "homeassistant",
+              "pytest-homeassistant",
+              "pytest-homeassistant-custom-component",
+              "httpx2",
+              "mistralai",
+          ):
+              try:
+                  resolved.append(f"{pkg}=={version(pkg)}")
+              except PackageNotFoundError:
+                  pass
+          print("Resolved baseline:", ", ".join(resolved))
+          PYEOF
 
       - name: Install FFmpeg for speech normalization tests
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
@@ -74,7 +97,7 @@ jobs:
         run: ruff check .
 
       - name: Type check
-        if: matrix.ha == '2026.11.3'
+        if: matrix.primary
         run: mypy
 
       - name: Run Home Assistant-native tests
@@ -95,7 +118,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: coverage-${{ matrix.ha }}-${{ matrix.httpx2 }}
+          name: coverage-${{ matrix.id }}
           path: coverage.xml
           if-no-files-found: ignore
 

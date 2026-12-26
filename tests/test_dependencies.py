@@ -1,7 +1,7 @@
 """Verify dependency pins, transport availability and the native JPEG backend."""
 
 import json
-from importlib.metadata import requires, version
+from importlib.metadata import PackageNotFoundError, requires, version
 from pathlib import Path
 
 import numpy as np
@@ -114,3 +114,31 @@ def test_jpeg_codec_encodes_and_decodes_synthetic_pixels() -> None:
     assert jpeg.decode_header(encoded)[:2] == (16, 16)
     assert decoded.shape == pixels.shape
     assert np.max(np.abs(decoded.astype(np.int16) - pixels)) <= 3
+
+
+def test_official_ha_fixtures_match_homeassistant_version() -> None:
+    """Official pytest-homeassistant fixtures must match the installed HA version."""
+    try:
+        fixtures_version = version("pytest-homeassistant")
+    except PackageNotFoundError:
+        return
+    assert fixtures_version == version("homeassistant")
+
+
+def test_primary_requirements_sync_homeassistant_and_fixtures() -> None:
+    """Primary test pins keep homeassistant and pytest-homeassistant aligned."""
+    req_lines = [
+        line.strip()
+        for line in (ROOT / "requirements_test.txt")
+        .read_text(encoding="utf-8")
+        .splitlines()
+        if line.strip() and not line.strip().startswith(("#", "-"))
+    ]
+    pinned = {
+        Requirement(line).name.lower(): str(Requirement(line).specifier)
+        for line in req_lines
+    }
+    assert "homeassistant" in pinned
+    assert "pytest-homeassistant" in pinned
+    assert pinned["homeassistant"].startswith("==")
+    assert pinned["pytest-homeassistant"] == pinned["homeassistant"]

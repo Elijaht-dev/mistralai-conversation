@@ -16,6 +16,10 @@ from homeassistant.helpers import intent, llm
 from mistralai.client.errors import NoResponseError
 from mistralai.client.models import (
     AssistantMessage,
+    CompletionChunk,
+    CompletionEvent,
+    CompletionResponseStreamChoice,
+    DeltaMessage,
     FunctionCall,
     ImageURLChunk,
     SystemMessage,
@@ -466,7 +470,8 @@ async def test_transform_invalid_tool_arguments(
                                 arguments="{",
                             ),
                         )
-                    ]
+                    ],
+                    finish_reason="tool_calls",
                 )
             ]
         ),
@@ -804,17 +809,307 @@ async def test_empty_response_and_iteration_guard(
     hass: HomeAssistant,
     mock_init_component: MagicMock,
 ) -> None:
-    """Empty streams and impossible tool loops cannot report false success."""
+    """Empty, blank, reasoning-only streams and impossible loops fail closed."""
     entity = _entity(hass)
-    mock_init_component.chat.stream_async.return_value = event_stream([])
+    for events in (
+        [],
+        [completion_event(content="   \n\t  ", finish_reason="stop")],
+        [
+            completion_event(
+                content=[
+                    ThinkChunk(
+                        thinking=[TextChunk(text="Only internal reasoning")],
+                        signature="sig-only",
+                        closed=True,
+                    )
+                ],
+                finish_reason="stop",
+            )
+        ],
+    ):
+        mock_init_component.chat.stream_async.return_value = event_stream(events)
+        with pytest.raises(HomeAssistantError) as empty:
+            await entity._async_handle_chat_log(_chat_log(hass))
+        assert empty.value.translation_key == "empty_response"
 
-    with pytest.raises(HomeAssistantError) as empty:
-        await entity._async_handle_chat_log(_chat_log(hass))
-    assert empty.value.translation_key == "empty_response"
+    mock_init_component.chat.stream_async.return_value = event_stream(
+        [
+            completion_event(content="Hello"),
+            completion_event(content=" "),
+            completion_event(content="world", finish_reason="stop"),
+        ]
+    )
+    chat_log = _chat_log(hass)
+    await entity._async_handle_chat_log(chat_log)
+    assert chat_log.content[-1].content == "Hello world"
 
     with pytest.raises(HomeAssistantError) as iterations:
         await entity._async_handle_chat_log(_chat_log(hass), max_iterations=0)
     assert iterations.value.translation_key == "max_tool_iterations"
+
+
+async def test_transform_conflicting_tool_call_ids_rejected(
+    hass: HomeAssistant,
+) -> None:
+    """Conflicting IDs on one stream index fail closed as invalid tool calls."""
+    stream = _transform_stream(
+        _chat_log(hass),
+        event_stream(
+            [
+                completion_event(
+                    tool_calls=[
+                        ToolCall(
+                            id="call-1",
+                            index=0,
+                            function=FunctionCall(name="First", arguments="{}"),
+                        )
+                    ]
+                ),
+                completion_event(
+                    tool_calls=[
+                        ToolCall(
+                            id="call-2",
+                            index=0,
+                            function=FunctionCall(name="Second", arguments="{}"),
+                        )
+                    ],
+                    finish_reason="tool_calls",
+                ),
+            ]
+        ),
+        MistralStreamState(),
+    )
+    with pytest.raises(HomeAssistantError) as error:
+        _ = [delta async for delta in stream]
+    assert error.value.translation_key == "tool_call_invalid"
+
+
+@pytest.mark.parametrize("finish_reason", [None, "length", "model_length"])
+async def test_transform_incomplete_tool_calls_fail_closed(
+    hass: HomeAssistant,
+    finish_reason: str | None,
+) -> None:
+    """Truncated or unfinished tool streams fail closed without emitting calls."""
+    stream = _transform_stream(
+        _chat_log(hass),
+        event_stream(
+            [
+                completion_event(
+                    tool_calls=[
+                        ToolCall(
+                            id="call-1",
+                            index=0,
+                            function=FunctionCall(name="RunTool", arguments="{}"),
+                        )
+                    ],
+                    finish_reason=finish_reason,
+                )
+            ]
+        ),
+        MistralStreamState(),
+    )
+    with pytest.raises(HomeAssistantError) as error:
+        _ = [delta async for delta in stream]
+    assert error.value.translation_key == "stream_error"
+
+
+async def test_transform_tool_calls_allow_trailing_usage_only_event(
+    hass: HomeAssistant,
+) -> None:
+    """A trailing usage-only event after finish_reason='tool_calls' succeeds."""
+    chat_log = _chat_log(hass)
+    chat_log.async_trace = MagicMock()
+    state = MistralStreamState()
+    deltas = [
+        delta
+        async for delta in _transform_stream(
+            chat_log,
+            event_stream(
+                [
+                    completion_event(
+                        tool_calls=[
+                            ToolCall(
+                                id="call-1",
+                                index=0,
+                                function=FunctionCall(name="GetTime", arguments="{}"),
+                            )
+                        ],
+                        finish_reason="tool_calls",
+                    ),
+                    CompletionEvent(
+                        data=CompletionChunk(
+                            id="completion-id",
+                            model="mistral-small-latest",
+                            choices=[],
+                            usage=UsageInfo(
+                                prompt_tokens=20,
+                                completion_tokens=5,
+                                total_tokens=25,
+                            ),
+                        )
+                    ),
+                ]
+            ),
+            state,
+        )
+    ]
+    assert [tool.tool_name for tool in deltas[-1]["tool_calls"]] == ["GetTime"]
+    chat_log.async_trace.assert_called_with(
+        {"stats": {"input_tokens": 20, "output_tokens": 5}}
+    )
+
+
+async def test_transform_post_finish_choice_and_duplicate_ids_rejected(
+    hass: HomeAssistant,
+) -> None:
+    """Post-completion choice events and duplicate call IDs across indices fail."""
+    post_finish = _transform_stream(
+        _chat_log(hass),
+        event_stream(
+            [
+                completion_event(content="Done", finish_reason="stop"),
+                completion_event(
+                    tool_calls=[
+                        ToolCall(
+                            id="late",
+                            index=0,
+                            function=FunctionCall(name="LateTool", arguments="{}"),
+                        )
+                    ],
+                    finish_reason="tool_calls",
+                ),
+            ]
+        ),
+        MistralStreamState(),
+    )
+    with pytest.raises(HomeAssistantError) as late_err:
+        _ = [delta async for delta in post_finish]
+    assert late_err.value.translation_key == "stream_error"
+
+    dup_ids = _transform_stream(
+        _chat_log(hass),
+        event_stream(
+            [
+                completion_event(
+                    tool_calls=[
+                        ToolCall(
+                            id="c1",
+                            index=0,
+                            function=FunctionCall(name="First", arguments="{}"),
+                        ),
+                        ToolCall(
+                            id="c1",
+                            index=1,
+                            function=FunctionCall(name="Second", arguments="{}"),
+                        ),
+                    ],
+                    finish_reason="tool_calls",
+                )
+            ]
+        ),
+        MistralStreamState(),
+    )
+    with pytest.raises(HomeAssistantError) as dup_err:
+        _ = [delta async for delta in dup_ids]
+    assert dup_err.value.translation_key == "tool_call_invalid"
+
+
+async def test_transform_rejects_unexpected_choice_index_and_multiple_choices(
+    hass: HomeAssistant,
+) -> None:
+    """Non-zero choice indices and multi-choice chunks never finalize calls."""
+    cross_choice = _transform_stream(
+        _chat_log(hass),
+        event_stream(
+            [
+                completion_event(
+                    tool_calls=[
+                        ToolCall(
+                            id="call-0",
+                            index=0,
+                            function=FunctionCall(name="First", arguments="{}"),
+                        )
+                    ]
+                ),
+                CompletionEvent(
+                    data=CompletionChunk(
+                        id="completion-id",
+                        model="mistral-small-latest",
+                        choices=[
+                            CompletionResponseStreamChoice(
+                                index=1,
+                                delta=DeltaMessage(),
+                                finish_reason="stop",
+                            )
+                        ],
+                    )
+                ),
+            ]
+        ),
+        MistralStreamState(),
+    )
+    with pytest.raises(HomeAssistantError) as cross_err:
+        _ = [delta async for delta in cross_choice]
+    assert cross_err.value.translation_key == "stream_error"
+
+    multi_choice = _transform_stream(
+        _chat_log(hass),
+        event_stream(
+            [
+                CompletionEvent(
+                    data=CompletionChunk(
+                        id="completion-id",
+                        model="mistral-small-latest",
+                        choices=[
+                            CompletionResponseStreamChoice(
+                                index=0,
+                                delta=DeltaMessage(content="A"),
+                                finish_reason="stop",
+                            ),
+                            CompletionResponseStreamChoice(
+                                index=1,
+                                delta=DeltaMessage(content="B"),
+                                finish_reason="stop",
+                            ),
+                        ],
+                    )
+                )
+            ]
+        ),
+        MistralStreamState(),
+    )
+    with pytest.raises(HomeAssistantError) as multi_err:
+        _ = [delta async for delta in multi_choice]
+    assert multi_err.value.translation_key == "stream_error"
+
+
+async def test_chat_stream_context_manager_closed_on_error(
+    hass: HomeAssistant,
+    mock_init_component: MagicMock,
+) -> None:
+    """Async-context-managed chat streams are always closed on stream errors."""
+    entity = _entity(hass)
+    closed = False
+
+    class _ManagedStream:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            nonlocal closed
+            closed = True
+
+        def __aiter__(self):
+            return self._gen()
+
+        async def _gen(self):
+            yield completion_event(finish_reason="error")
+
+    mock_init_component.chat.stream_async.return_value = _ManagedStream()
+    with pytest.raises(HomeAssistantError) as error:
+        await entity._async_handle_chat_log(_chat_log(hass))
+    assert error.value.translation_key == "stream_error"
+    assert closed is True
 
 
 @pytest.mark.parametrize(

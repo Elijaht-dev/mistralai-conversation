@@ -77,8 +77,8 @@ selected endpoint before saving. A failed check leaves the account unchanged.
 
 The choice applies to every entity on the account, including Realtime speech.
 The integration never retries a regional failure on Global. Check model and
-voice availability when changing accounts or regions. Image generation is
-available only on Global. Switching back restores the saved image model.
+voice availability when changing accounts or regions. Image generation and web
+search are available only on Global. Switching back restores the saved settings.
 
 The region controls inference. It does not determine where Mistral stores
 account or billing data or how long it retains content. See
@@ -146,6 +146,7 @@ and Conversation model can stay on `mistral-small-latest`.
 | Temperature | Variation control from 0 to 1 |
 | Reasoning | Automatic, Disabled, a supported effort level, or a fixed model state |
 | Mistral safety prompt | Enable Mistral's provider-side safety prompt |
+| Web search | Disabled by default; allow Mistral web search on Global (Standard or Premium) |
 
 The built-in Assist API is enabled by default. Home Assistant controls which
 entities are exposed and validates tool execution.
@@ -181,6 +182,28 @@ use the logging configuration under [Troubleshooting](#troubleshooting) to
 enable them.
 See [Mistral's prompt-caching documentation](https://docs.mistral.ai/inference/conversations/advanced/prompt-caching)
 for provider behavior and billing.
+
+#### Web search
+
+Conversation entities can optionally allow Mistral to search the web on
+**Global** accounts. Web search is **Disabled** by default. Choose
+**Standard** (`web_search`, **$30 / 1,000 searches**) or **Premium**
+(`web_search_premium`, **$50 / 1,000 searches**); search calls are billed
+separately from model tokens.
+
+When enabled, Conversation uses Mistral's Conversations API with `store=False`
+alongside your exposed Home Assistant Assist tools and attachments. Non-text
+citation metadata is omitted from spoken Assist replies, plain-spoken guidance
+is appended to web-search requests to avoid unrequested source lines, raw URLs,
+and citation IDs unless sources are asked for, and traces record numeric
+`connector_tokens` and `web_search_calls` when reported by Mistral. The
+web-search connector uses one of the 128 declared tool slots.
+
+Web search requires **Mistral safety prompt** to be disabled and is not
+supported by Ministral 3 models. Explicit prompt-cache keys are unavailable on
+the Conversations API; leaving Web search disabled keeps Chat Completions and
+prompt caching unchanged. On EU and US regional endpoints, the setting is hidden
+and inactive while preserving your saved choice if you switch back to Global.
 
 ### AI Task
 
@@ -284,6 +307,11 @@ processing the final transcript while the connection closes in the background.
 Turn-detection events do not discard trailing words.
 A failed Realtime request is not retried through Batch.
 
+Documented Voxtral Realtime models (3.1, 3.0 and 2602, including their
+aliases) request a 720 ms streaming delay to give the model more context
+during speech. Assist sends the last audio immediately when speech ends.
+Unknown and custom Realtime models keep their provider defaults.
+
 Manual mode selection supports custom models and still respects known
 capability restrictions.
 
@@ -307,7 +335,8 @@ Discovered model mode/format restrictions are checked before synthesis. Custom
 model and voice IDs remain configurable; Mistral must accept them on the chosen
 endpoint. A rejected voice is never replaced automatically.
 Preset UUIDs and their official voice slugs identify the same voice; the saved
-selection is preserved when Mistral acknowledges its corresponding slug.
+selection is preserved whether Mistral acknowledges its corresponding slug or
+resolves it internally as reference audio.
 
 Realtime uses one connection per request and sends the original text deltas,
 including spaces. Failures stop the stream without retrying through Standard.
@@ -398,7 +427,9 @@ logger:
 ```
 
 When a client is created, the debug log shows its region and API URL.
-Reload the integration to check the active endpoint.
+Reload the integration to check the active endpoint. Realtime STT and TTS
+debug logs also record session setup and sanitized failure categories
+without logging voice IDs, spoken text, transcripts or audio.
 
 Avoid verbose SDK or HTTP transport logging in normal operation and redact logs
 before sharing.

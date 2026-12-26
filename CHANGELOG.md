@@ -5,7 +5,75 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [1.6.0] - 2026-12-22
+## [1.6.0] - 2026-12-26
+
+### Added
+
+- Optional Mistral web search for Conversation entities on Global accounts
+  (`Disabled` by default, with `Standard` at $30 / 1,000 searches and
+  `Premium` at $50 / 1,000 searches) via the stateless Conversations API
+  (`store=False`), compatible with exposed Home Assistant Assist tools and
+  attachments. Unavailable on EU/US endpoints and Ministral 3 models; requires
+  disabling Mistral safety prompt.
+
+### Changed
+
+- Request a 720 ms Realtime STT streaming delay for all documented Voxtral
+  Realtime models (3.1, 3.0 and 2602, including their aliases). Unknown and
+  custom models keep their provider defaults.
+- Add sanitized debug logs for Realtime STT and TTS session setup and
+  validation or transport failures, excluding voice IDs, prompts, spoken text,
+  transcripts, audio and provider error messages.
+- Append plain-spoken guidance on the Conversation web-search path so Assist
+  answers avoid unrequested source lines, raw URLs, markdown links and
+  bracketed citation IDs unless sources are explicitly requested.
+
+### Fixed
+
+- Realtime STT returns the validated final transcript to Assist while the
+  WebSocket closes, removing a delay after speech ends. Audio now travels in
+  100 ms blocks to reduce per-message overhead
+  ([#126](https://github.com/Elijaht-dev/mistralai-conversation/issues/126)).
+- Accept Realtime TTS `session.updated` acknowledgements when Mistral resolves
+  a requested preset or saved voice internally as reference audio
+  (`is_ref_audio=True` with no voice identifier), fixing
+  `Mistral AI returned invalid speech audio` failures on voices such as
+  `Marie - Neutral`
+  ([#129](https://github.com/Elijaht-dev/mistralai-conversation/issues/129)).
+- Harden streamed tool-call assembly and response validation: merge fragmented
+  and cumulative function names, reject conflicting or ambiguous call
+  identities, enforce `FunctionCallEvent` confirmation status and terminal
+  `ResponseDoneEvent` completion, reserve one tool slot for the web-search
+  connector within the 128-tool cap, and fail closed on whitespace-only or
+  reasoning-only replies.
+
+## [1.6.0b2] - 2026-12-23
+
+### Changed
+
+- Extend the 720 ms Realtime STT streaming delay to all documented Voxtral
+  Realtime models (3.1, 3.0 and 2602, including their aliases). Unknown and
+  custom models keep their provider defaults.
+- Add sanitized debug logs for Realtime STT and TTS session setup and
+  validation or transport failures, excluding voice IDs, prompts, spoken text,
+  transcripts, audio and provider error messages.
+
+### Fixed
+
+- Accept Realtime TTS `session.updated` acknowledgements when Mistral resolves
+  a requested preset or saved voice internally as reference audio
+  (`is_ref_audio=True` with no voice identifier), fixing
+  `Mistral AI returned invalid speech audio` failures on voices such as
+  `Marie - Neutral`
+  ([#129](https://github.com/Elijaht-dev/mistralai-conversation/issues/129)).
+
+## [1.6.0b1] - 2026-12-22
+
+### Changed
+
+- Request a 720 ms streaming delay for Voxtral Mini Transcribe Realtime 3.1
+  to give the model more context for short commands and follow-ups. Other
+  models keep their provider defaults.
 
 ### Fixed
 
@@ -494,8 +562,14 @@ The beta was checked on HA 2026.8.6 and 2026.9.0 before the stable release.
 
 [Unreleased]: https://github.com/Elijaht-dev/mistralai-conversation/compare/v1.6.0...HEAD
 [1.6.0]: https://github.com/Elijaht-dev/mistralai-conversation/compare/v1.5.0...v1.6.0
+[1.6.0b2]: https://github.com/Elijaht-dev/mistralai-conversation/compare/v1.6.0b1...v1.6.0b2
+[1.6.0b1]: https://github.com/Elijaht-dev/mistralai-conversation/compare/v1.5.0...v1.6.0b1
 [1.5.0]: https://github.com/Elijaht-dev/mistralai-conversation/compare/v1.4.0...v1.5.0
 [1.5.0b1]: https://github.com/Elijaht-dev/mistralai-conversation/compare/v1.4.0...v1.5.0b1
+[1.4.0]: https://github.com/Elijaht-dev/mistralai-conversation/compare/v1.3.0...v1.4.0
+[1.3.0]: https://github.com/Elijaht-dev/mistralai-conversation/compare/v1.2.0...v1.3.0
+[1.2.0]: https://github.com/Elijaht-dev/mistralai-conversation/compare/v1.1.0...v1.2.0
+[1.2.0b1]: https://github.com/Elijaht-dev/mistralai-conversation/compare/v1.1.0...v1.2.0b1
 [1.1.0]: https://github.com/Elijaht-dev/mistralai-conversation/compare/v1.0.2...v1.1.0
 [1.0.2]: https://github.com/Elijaht-dev/mistralai-conversation/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/Elijaht-dev/mistralai-conversation/compare/v1.0.0...v1.0.1

@@ -76,6 +76,11 @@ class MistralCoordinator(DataUpdateCoordinator[list[MistralModel]]):
         """Regional endpoints support function calling but not the image tool."""
         return self._region == DEFAULT_REGION
 
+    @property
+    def supports_web_search(self) -> bool:
+        """Web search uses the Conversations API, available only on Global."""
+        return self._region == DEFAULT_REGION
+
     def get_audio_normalizer(self, ffmpeg_binary: str) -> AudioNormalizer:
         """Return the account-scoped audio processor."""
         if self._audio_normalizer is None:

@@ -126,7 +126,10 @@
         "model_reasoning_effort": "This model does not support this setting. Review the Reasoning field before saving.",
         "model_temperature": "Set the temperature to 1 for Mistral 5 Nano and Flash.",
         "model_no_tools": "The selected model does not advertise function-calling support. Clear Home Assistant APIs or choose another model.",
-        "model_no_chat": "The selected model does not support chat."
+        "model_no_chat": "The selected model does not support chat.",
+        "model_no_web_search": "The selected model does not support Mistral's built-in web search. Choose another model or disable Web search.",
+        "web_search_safe_prompt": "Disable Mistral safety prompt to use Web search. Mistral's Conversations API does not support the safety prompt option.",
+        "web_search_invalid": "Select a supported web search option."
       },
       "initiate_flow": {
         "reconfigure": "Reconfigure conversation agent",
@@ -142,7 +145,8 @@
             "prompt": "Instructions",
             "reasoning_effort": "Reasoning",
             "safe_prompt": "Enable Mistral safety prompt",
-            "temperature": "Temperature"
+            "temperature": "Temperature",
+            "web_search": "Web search"
           },
           "data_description": {
             "llm_hass_api": "Select the Home Assistant tool APIs the model may use. Leave empty for chat only.",
@@ -152,7 +156,8 @@
             "prompt": "Instructions for the model. Home Assistant templates are supported.",
             "reasoning_effort": "Automatic uses the provider's default. Models with fixed reasoning apply their only supported behavior when saved.",
             "safe_prompt": "Ask Mistral to inject its safety prompt before the conversation.",
-            "temperature": "Lower values are more predictable; higher values are more varied."
+            "temperature": "Lower values are more predictable; higher values are more varied.",
+            "web_search": "Allow Mistral to search the web through the Conversations API (Global only; unavailable on EU/US endpoints). Billed separately from tokens ($30/1,000 searches for Standard, $50/1,000 for Premium). Disable Mistral safety prompt when enabled."
           },
           "description": "Configure the Mistral model and the Home Assistant tools it can use.",
           "title": "Mistral conversation agent"
@@ -401,6 +406,15 @@
     },
     "invalid_region": {
       "message": "Invalid processing region. Reconfigure the Mistral AI account and select a region under Advanced options."
+    },
+    "model_no_web_search": {
+      "message": "The model {model} does not support Mistral's built-in web search. Reconfigure the entity to choose another model or disable Web search."
+    },
+    "web_search_safe_prompt": {
+      "message": "Disable Mistral safety prompt to use Web search. Mistral's Conversations API does not support the safety prompt option."
+    },
+    "web_search_invalid": {
+      "message": "The configured web search setting is invalid. Reconfigure the entity."
     }
   },
   "issues": {
@@ -480,6 +494,13 @@
       "options": {
         "standard": "Standard",
         "realtime": "Realtime"
+      }
+    },
+    "web_search": {
+      "options": {
+        "off": "Disabled",
+        "standard": "Standard ($30 / 1,000 searches)",
+        "premium": "Premium ($50 / 1,000 searches)"
       }
     },
     "transcription_language": {

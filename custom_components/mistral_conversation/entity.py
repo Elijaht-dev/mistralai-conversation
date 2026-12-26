@@ -12,7 +12,7 @@ from collections.abc import (
     Iterator,
     Sequence,
 )
-from contextlib import aclosing
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, aclosing
 from dataclasses import dataclass, field
 from functools import partial
 from hashlib import sha256
@@ -35,7 +35,9 @@ from mistralai.client.models import (
     AssistantMessage,
     ChatCompletionStreamRequestMessage,
     ChatCompletionStreamRequestTool,
+    CompletionArgs,
     CompletionEvent,
+    ConversationEvents,
     DocumentURLChunk,
     Function,
     FunctionCall,
@@ -66,6 +68,7 @@ from .const import (
     CONF_REASONING_EFFORT,
     CONF_SAFE_PROMPT,
     CONF_TEMPERATURE,
+    CONF_WEB_SEARCH,
     DEFAULT_AI_TASK_OPTIONS,
     DEFAULT_CONVERSATION_OPTIONS,
     DEFAULT_MODEL,
@@ -88,15 +91,27 @@ from .const import (
     SUBENTRY_TYPE_TTS,
     SUPPORTED_DOCUMENT_MIME_TYPES,
     SUPPORTED_IMAGE_MIME_TYPES,
+    WEB_SEARCH_MODES,
+    WEB_SEARCH_OFF,
     ApiErrorKind,
     MistralModel,
     ReasoningEffort,
     ReasoningSetting,
+    WebSearchMode,
 )
 from .coordinator import MistralConfigEntry, MistralCoordinator
 from .errors import api_error_message, classify_api_error
+from .model_catalog import web_search_model_unsupported
 from .reasoning import invalid_temperature, reasoning_error
 from .tool_calls import ToolCallAccumulator, ToolCallDecodeError
+from .web_search import (
+    ConversationWebSearchRequest,
+    EnabledWebSearchMode,
+    build_conversation_tools,
+    convert_chat_log_to_conversation_inputs,
+    transform_conversation_stream,
+    web_search_instructions,
+)
 
 if TYPE_CHECKING:
     import probatio as vol
@@ -185,6 +200,7 @@ class MistralRequest:
     safe_prompt: bool
     prompt_cache_key: str | None
     response_format: ResponseFormat | None
+    conversation_request: ConversationWebSearchRequest | None = None
 
 
 @dataclass(slots=True)
@@ -362,6 +378,63 @@ def _cached_input_tokens(usage: UsageInfo) -> int | None:
     return details.cached_tokens
 
 
+def _accumulate_streamed_calls(
+    tool_calls: ToolCallAccumulator,
+    streamed_calls: Sequence[ToolCall],
+) -> None:
+    """Validate and accumulate streamed Chat Completions tool-call deltas."""
+    for streamed_call in streamed_calls:
+        arguments = streamed_call.function.arguments
+        if not isinstance(arguments, str | dict):
+            arguments = None
+
+        try:
+            tool_calls.add(
+                index=streamed_call.index,
+                call_id=streamed_call.id,
+                name=streamed_call.function.name,
+                arguments=arguments,
+            )
+        except ToolCallDecodeError as err:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="tool_call_invalid",
+                translation_placeholders={"message": str(err)},
+            ) from err
+
+
+def _finalize_streamed_calls(
+    tool_calls: ToolCallAccumulator,
+    terminal_finish: str | None,
+    state: MistralStreamState,
+) -> list[llm.ToolInput]:
+    """Validate terminal finish state and decode accumulated Chat tool calls."""
+    if terminal_finish not in ("tool_calls", "stop"):
+        LOGGER.debug("Mistral chat stream ended with incomplete tool-call finish state")
+        raise HomeAssistantError(
+            translation_domain=DOMAIN,
+            translation_key="stream_error",
+        )
+    try:
+        completed_calls = tool_calls.complete()
+    except ToolCallDecodeError as err:
+        raise HomeAssistantError(
+            translation_domain=DOMAIN,
+            translation_key="tool_call_invalid",
+            translation_placeholders={"message": str(err)},
+        ) from err
+
+    state.has_output = True
+    return [
+        llm.ToolInput(
+            id=tool_call.id,
+            tool_name=tool_call.name,
+            tool_args=tool_call.arguments,
+        )
+        for tool_call in completed_calls
+    ]
+
+
 async def _transform_stream(  # noqa: PLR0912
     chat_log: conversation.ChatLog,
     stream: AsyncIterable[CompletionEvent],
@@ -372,6 +445,7 @@ async def _transform_stream(  # noqa: PLR0912
     """Transform Mistral streaming events into Home Assistant deltas."""
     tool_calls = ToolCallAccumulator()
     native_content = MistralNativeContent()
+    terminal_finish: str | None = None
     yield {"role": "assistant"}
 
     async for event in _chat_events(stream):
@@ -388,6 +462,20 @@ async def _transform_stream(  # noqa: PLR0912
 
         if not data.choices:
             continue
+
+        if len(data.choices) != 1 or data.choices[0].index != 0:
+            LOGGER.debug("Mistral chat stream emitted unexpected choice metadata")
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="stream_error",
+            )
+
+        if terminal_finish is not None:
+            LOGGER.debug("Mistral chat stream emitted choice event after completion")
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="stream_error",
+            )
 
         choice = data.choices[0]
         if choice.finish_reason == "error":
@@ -407,17 +495,18 @@ async def _transform_stream(  # noqa: PLR0912
         delta_content = choice.delta.content
         if isinstance(delta_content, str):
             if delta_content:
-                state.has_output = True
+                if delta_content.strip():
+                    state.has_output = True
                 yield {"content": delta_content}
         elif isinstance(delta_content, list):
             for chunk in delta_content:
                 if isinstance(chunk, TextChunk) and chunk.text:
-                    state.has_output = True
+                    if chunk.text.strip():
+                        state.has_output = True
                     yield {"content": chunk.text}
                 elif isinstance(chunk, ThinkChunk) and not text_only:
                     native_content.add_chunk(chunk)
                     for thinking_text in _thinking_text(chunk):
-                        state.has_output = True
                         yield {"thinking_content": thinking_text}
                 elif isinstance(chunk, ReferenceChunk | ToolReferenceChunk):
                     LOGGER.debug(
@@ -426,47 +515,19 @@ async def _transform_stream(  # noqa: PLR0912
                     )
 
         streamed_calls = choice.delta.tool_calls
-        if not isinstance(streamed_calls, list):
-            continue
+        if isinstance(streamed_calls, list):
+            _accumulate_streamed_calls(tool_calls, streamed_calls)
 
-        for streamed_call in streamed_calls:
-            arguments = streamed_call.function.arguments
-            if not isinstance(arguments, str | dict):
-                arguments = None
-
-            tool_calls.add(
-                index=streamed_call.index,
-                call_id=streamed_call.id,
-                name=streamed_call.function.name,
-                arguments=arguments,
-            )
+        if choice.finish_reason is not None:
+            terminal_finish = choice.finish_reason
 
     if native_content.as_content_chunk() is not None:
         yield {"native": native_content}
 
-    if not tool_calls:
-        return
-
-    try:
-        completed_calls = tool_calls.complete()
-    except ToolCallDecodeError as err:
-        raise HomeAssistantError(
-            translation_domain=DOMAIN,
-            translation_key="tool_call_invalid",
-            translation_placeholders={"message": str(err)},
-        ) from err
-
-    state.has_output = True
-    yield {
-        "tool_calls": [
-            llm.ToolInput(
-                id=tool_call.id,
-                tool_name=tool_call.name,
-                tool_args=tool_call.arguments,
-            )
-            for tool_call in completed_calls
-        ]
-    }
+    if tool_calls:
+        yield {
+            "tool_calls": _finalize_streamed_calls(tool_calls, terminal_finish, state)
+        }
 
 
 def _normalize_mime_type(path: Path, supplied_mime_type: str | None) -> str | None:
@@ -586,15 +647,10 @@ async def async_prepare_image_attachments(
 
 
 def _has_meaningful_content(contents: Sequence[conversation.Content]) -> bool:
-    """Return whether a transformed stream produced text, reasoning, or tools."""
+    """Return whether a transformed stream produced usable text or tool calls."""
     return any(
         isinstance(content, conversation.AssistantContent)
-        and bool(
-            content.content
-            or content.thinking_content
-            or content.tool_calls
-            or isinstance(content.native, MistralNativeContent)
-        )
+        and bool((content.content and content.content.strip()) or content.tool_calls)
         for content in contents
     )
 
@@ -687,6 +743,83 @@ class MistralBaseEntity(CoordinatorEntity[MistralCoordinator]):
                     translation_placeholders={"model": self.model},
                 )
 
+    def _resolve_web_search(
+        self,
+        options: dict[str, Any],
+        model_info: MistralModel,
+        safe_prompt: bool,
+        *,
+        exposed_tool_count: int = 0,
+        structured_output: bool = False,
+    ) -> WebSearchMode:
+        """Validate and resolve the effective web-search mode for this request."""
+        if self.subentry.subentry_type != SUBENTRY_TYPE_CONVERSATION:
+            return WEB_SEARCH_OFF
+        raw_web_search = options.get(CONF_WEB_SEARCH, WEB_SEARCH_OFF)
+        if not self.coordinator.supports_web_search:
+            if raw_web_search != WEB_SEARCH_OFF:
+                LOGGER.debug(
+                    "Mistral web search is unavailable outside Global; "
+                    "using standard chat for model %s",
+                    self.model,
+                )
+            return WEB_SEARCH_OFF
+        if raw_web_search not in WEB_SEARCH_MODES:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="web_search_invalid",
+            )
+        web_search = cast(WebSearchMode, raw_web_search)
+        if web_search != WEB_SEARCH_OFF:
+            if safe_prompt:
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN,
+                    translation_key="web_search_safe_prompt",
+                )
+            if web_search_model_unsupported(model_info):
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN,
+                    translation_key="model_no_web_search",
+                    translation_placeholders={"model": self.model},
+                )
+            if not structured_output and exposed_tool_count + 1 > MAX_TOOLS:
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN,
+                    translation_key="too_many_tools",
+                    translation_placeholders={"maximum": str(MAX_TOOLS)},
+                )
+        return web_search
+
+    def _build_response_format(
+        self,
+        chat_log: conversation.ChatLog,
+        structure_name: str | None,
+        structure: vol.Schema | JsonObjectType | None,
+    ) -> ResponseFormat | None:
+        """Build a strict JSON-schema response format when requested."""
+        if structure is None:
+            return None
+        if isinstance(structure, dict):
+            schema: dict[str, Any] = structure
+        else:
+            schema = _to_openapi(
+                structure,
+                custom_serializer=(
+                    chat_log.llm_api.custom_serializer
+                    if chat_log.llm_api
+                    else llm.selector_serializer
+                ),
+            )
+            _adjust_structured_output_schema(schema)
+        return ResponseFormat(
+            type="json_schema",
+            json_schema=JSONSchema(
+                name=slugify(structure_name or "") or "home_assistant_task",
+                schema_definition=schema,
+                strict=True,
+            ),
+        )
+
     async def _async_build_request(
         self,
         chat_log: conversation.ChatLog,
@@ -755,6 +888,16 @@ class MistralBaseEntity(CoordinatorEntity[MistralCoordinator]):
                 },
             )
 
+        safe_prompt = bool(options[CONF_SAFE_PROMPT])
+        web_search = self._resolve_web_search(
+            options,
+            model_info,
+            safe_prompt,
+            exposed_tool_count=len(chat_log.llm_api.tools) if chat_log.llm_api else 0,
+            structured_output=structure is not None,
+        )
+
+        attachment_chunks: list[MistralAttachmentChunk] = []
         if attachments:
             if not messages or not isinstance(messages[-1], UserMessage):
                 raise HomeAssistantError(
@@ -769,47 +912,29 @@ class MistralBaseEntity(CoordinatorEntity[MistralCoordinator]):
             content_chunks.extend(attachment_chunks)
             messages[-1] = UserMessage(content=content_chunks)
 
-        tools: list[MistralTool] = []
-        if chat_log.llm_api:
-            tools = [
+        chat_tools = (
+            [
                 _format_tool(tool, chat_log.llm_api.custom_serializer)
                 for tool in chat_log.llm_api.tools
             ]
-
-        response_format: ResponseFormat | None = None
-        if structure is not None:
-            if isinstance(structure, dict):
-                schema: dict[str, Any] = structure
-            else:
-                schema = _to_openapi(
-                    structure,
-                    custom_serializer=(
-                        chat_log.llm_api.custom_serializer
-                        if chat_log.llm_api
-                        else llm.selector_serializer
-                    ),
-                )
-                _adjust_structured_output_schema(schema)
-            response_format = ResponseFormat(
-                type="json_schema",
-                json_schema=JSONSchema(
-                    name=slugify(structure_name or "") or "home_assistant_task",
-                    schema_definition=schema,
-                    strict=True,
-                ),
-            )
-
-        chat_log.async_trace(
-            {
-                "mistral": {
-                    "model": self.model,
-                    "reasoning_effort": reasoning_effort,
-                    "safe_prompt": bool(options[CONF_SAFE_PROMPT]),
-                    "structured_output": response_format is not None,
-                    "tool_count": len(tools),
-                }
-            }
+            if chat_log.llm_api
+            else []
         )
+        tools: list[MistralTool] = list(chat_tools)
+        response_format = self._build_response_format(
+            chat_log, structure_name, structure
+        )
+
+        trace_data: dict[str, Any] = {
+            "model": self.model,
+            "reasoning_effort": reasoning_effort,
+            "safe_prompt": safe_prompt,
+            "structured_output": response_format is not None,
+            "tool_count": len(tools),
+        }
+        if self.subentry.subentry_type == SUBENTRY_TYPE_CONVERSATION:
+            trace_data["web_search"] = web_search
+        chat_log.async_trace({"mistral": trace_data})
 
         raw_temperature = options[CONF_TEMPERATURE]
         temperature = (
@@ -818,6 +943,33 @@ class MistralBaseEntity(CoordinatorEntity[MistralCoordinator]):
             and isinstance(raw_temperature, int | float)
             else DEFAULT_TEMPERATURE
         )
+        resolved_reasoning: ReasoningEffort | Unset = (
+            UNSET
+            if reasoning_effort == REASONING_MODEL_DEFAULT
+            or (
+                reasoning_effort == REASONING_EFFORT_NONE
+                and not (model_known and model_info.reasoning)
+            )
+            else reasoning_effort
+        )
+
+        conversation_request: ConversationWebSearchRequest | None = None
+        if web_search != WEB_SEARCH_OFF and response_format is None:
+            instructions, inputs = convert_chat_log_to_conversation_inputs(
+                chat_log.content,
+                attachments=attachment_chunks,
+            )
+            enabled_mode = cast(EnabledWebSearchMode, web_search)
+            conversation_request = ConversationWebSearchRequest(
+                model=self.model,
+                instructions=web_search_instructions(instructions),
+                inputs=inputs,
+                tools=build_conversation_tools(enabled_mode, chat_tools),
+                max_tokens=max_tokens,
+                temperature=temperature,
+                reasoning_effort=resolved_reasoning,
+                web_search=enabled_mode,
+            )
 
         return MistralRequest(
             model=self.model,
@@ -827,16 +979,8 @@ class MistralBaseEntity(CoordinatorEntity[MistralCoordinator]):
             temperature=temperature,
             # Non-reasoning models reject even "none". Keep an explicit "none"
             # only when discovery confirms reasoning support; otherwise omit it.
-            reasoning_effort=(
-                UNSET
-                if reasoning_effort == REASONING_MODEL_DEFAULT
-                or (
-                    reasoning_effort == REASONING_EFFORT_NONE
-                    and not (model_known and model_info.reasoning)
-                )
-                else reasoning_effort
-            ),
-            safe_prompt=bool(options[CONF_SAFE_PROMPT]),
+            reasoning_effort=resolved_reasoning,
+            safe_prompt=safe_prompt,
             # Route repeated system/tool prefixes together across conversations.
             # Use only opaque configuration IDs and the model, never prompt data.
             prompt_cache_key=(
@@ -854,6 +998,7 @@ class MistralBaseEntity(CoordinatorEntity[MistralCoordinator]):
                 else chat_log.conversation_id
             ),
             response_format=response_format,
+            conversation_request=conversation_request,
         )
 
     async def _async_process_api_error(self, err: BaseException) -> tuple[str, str]:
@@ -903,6 +1048,25 @@ class MistralBaseEntity(CoordinatorEntity[MistralCoordinator]):
             tools=request.tools or None,
             tool_choice="auto" if request.tools else None,
             parallel_tool_calls=bool(request.tools),
+            timeout_ms=REQUEST_TIMEOUT_MS,
+        )
+
+    async def _async_open_conversation_stream(
+        self, request: ConversationWebSearchRequest
+    ) -> EventStreamAsync[ConversationEvents]:
+        """Send a stateless Conversations API stream request with web search."""
+        return await self.coordinator.client.beta.conversations.start_stream_async(
+            model=request.model,
+            store=False,
+            instructions=request.instructions,
+            inputs=list(request.inputs),
+            tools=list(request.tools),
+            completion_args=CompletionArgs(
+                max_tokens=request.max_tokens,
+                temperature=request.temperature,
+                reasoning_effort=request.reasoning_effort,
+                tool_choice="auto",
+            ),
             timeout_ms=REQUEST_TIMEOUT_MS,
         )
 
@@ -965,14 +1129,39 @@ class MistralBaseEntity(CoordinatorEntity[MistralCoordinator]):
         for _iteration in range(max_iterations):
             stream_state = MistralStreamState()
             try:
-                stream = await self._async_open_chat_stream(request)
-                new_contents = [
-                    content
-                    async for content in chat_log.async_add_delta_content_stream(
-                        self.entity_id,
-                        _transform_stream(chat_log, stream, stream_state),
+                if request.conversation_request is not None:
+                    conv_stream = await self._async_open_conversation_stream(
+                        request.conversation_request
                     )
-                ]
+                    async with conv_stream:
+                        new_contents = [
+                            content
+                            async for content in (
+                                chat_log.async_add_delta_content_stream(
+                                    self.entity_id,
+                                    transform_conversation_stream(
+                                        chat_log,
+                                        conv_stream,
+                                        stream_state,
+                                        MistralNativeContent(),
+                                    ),
+                                )
+                            )
+                        ]
+                else:
+                    stream = await self._async_open_chat_stream(request)
+                    async with AsyncExitStack() as stack:
+                        if isinstance(stream, AbstractAsyncContextManager):
+                            stream = await stack.enter_async_context(stream)
+                        new_contents = [
+                            content
+                            async for content in (
+                                chat_log.async_add_delta_content_stream(
+                                    self.entity_id,
+                                    _transform_stream(chat_log, stream, stream_state),
+                                )
+                            )
+                        ]
             except (
                 MistralError,
                 NoResponseError,
@@ -987,7 +1176,11 @@ class MistralBaseEntity(CoordinatorEntity[MistralCoordinator]):
                     translation_key="empty_response",
                 )
 
-            request.messages.extend(_convert_chat_log_to_messages(new_contents))
+            if request.conversation_request is not None:
+                _, new_entries = convert_chat_log_to_conversation_inputs(new_contents)
+                request.conversation_request.inputs.extend(new_entries)
+            else:
+                request.messages.extend(_convert_chat_log_to_messages(new_contents))
 
             if not chat_log.unresponded_tool_results:
                 self.coordinator.async_set_updated_data(self.coordinator.data or [])

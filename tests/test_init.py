@@ -44,6 +44,7 @@ from custom_components.mistral_conversation.const import (
     CONF_TRANSCRIPTION_LANGUAGE,
     CONF_TRANSCRIPTION_MODE,
     CONF_VOICE_ID,
+    CONF_WEB_SEARCH,
     DEFAULT_AI_TASK_OPTIONS,
     DEFAULT_CONVERSATION_OPTIONS,
     DEFAULT_IMAGE_MODEL,
@@ -299,7 +300,7 @@ async def test_migration_normalizes_preview_data(
 
     assert await async_migrate_entry(hass, entry)
 
-    assert entry.minor_version == 8
+    assert entry.minor_version == 9
     chat_only, legacy = [
         subentry
         for subentry in entry.subentries.values()
@@ -367,7 +368,7 @@ async def test_migration_does_not_duplicate_voice_platform_subentries(
 
     assert await async_migrate_entry(hass, entry)
 
-    assert entry.minor_version == 8
+    assert entry.minor_version == 9
     assert [subentry.subentry_type for subentry in entry.subentries.values()].count(
         SUBENTRY_TYPE_AI_TASK
     ) == 1
@@ -405,7 +406,7 @@ async def test_migration_preserves_account_region(hass, saved):
     )
     entry.add_to_hass(hass)
     assert await async_migrate_entry(hass, entry)
-    assert entry.minor_version == 8
+    assert entry.minor_version == 9
     assert entry.data == {CONF_API_KEY: "test-api-key", CONF_REGION: "global", **saved}
     before = entry.as_dict()
     assert await async_migrate_entry(hass, entry)
@@ -441,7 +442,7 @@ async def test_migration_preserves_transcription_language(
     subentry = next(iter(entry.subentries.values()))
     subentry_id = subentry.subentry_id
     assert await async_migrate_entry(hass, entry)
-    assert entry.minor_version == 8
+    assert entry.minor_version == 9
     assert entry.subentries[subentry_id] is subentry
     assert subentry.title == "Existing microphone"
     assert subentry.unique_id == "test-microphone"
@@ -477,7 +478,7 @@ async def test_migration_keeps_existing_tts_audio_unchanged(
     subentry = next(iter(entry.subentries.values()))
 
     assert await async_migrate_entry(hass, entry)
-    assert entry.minor_version == 8
+    assert entry.minor_version == 9
     assert subentry.data == {
         CONF_MODEL: DEFAULT_TTS_MODEL,
         CONF_VOICE_ID: "voice-1",
@@ -486,7 +487,7 @@ async def test_migration_keeps_existing_tts_audio_unchanged(
         CONF_TARGET_LOUDNESS: DEFAULT_TARGET_LOUDNESS,
     }
     assert await async_migrate_entry(hass, entry)
-    assert entry.minor_version == 8
+    assert entry.minor_version == 9
     assert len(entry.subentries) == 1
 
 
@@ -520,7 +521,7 @@ async def test_migration_preserves_speech_settings_and_subentry_ids(hass, saved_
     assert tuple(entry.subentries) == before
     subentry = next(iter(entry.subentries.values()))
     assert subentry.data == {**original, CONF_SYNTHESIS_MODE: saved_mode or "standard"}
-    assert entry.minor_version == 8
+    assert entry.minor_version == 9
     assert await async_migrate_entry(hass, entry)
     assert subentry.data == {**original, CONF_SYNTHESIS_MODE: saved_mode or "standard"}
 
@@ -557,7 +558,7 @@ async def test_migration_materializes_old_defaults_and_preserves_settings(
     )
     entry.add_to_hass(hass)
     assert await async_migrate_entry(hass, entry)
-    assert entry.minor_version == 8
+    assert entry.minor_version == 9
     by_type = {
         subentry.subentry_type: dict(subentry.data)
         for subentry in entry.subentries.values()
@@ -577,3 +578,53 @@ async def test_migration_materializes_old_defaults_and_preserves_settings(
         subentry.subentry_type: dict(subentry.data)
         for subentry in entry.subentries.values()
     }
+
+
+@pytest.mark.parametrize("saved_mode", [None, "standard", "premium"])
+async def test_migration_preserves_web_search_setting(
+    hass: HomeAssistant, saved_mode: str | None
+) -> None:
+    """Migration 1.9 keeps web search disabled by default and preserves choices."""
+    original = {
+        CONF_MODEL: "mistral-5-nano",
+        CONF_SAFE_PROMPT: False,
+        **({CONF_WEB_SEARCH: saved_mode} if saved_mode is not None else {}),
+    }
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=1,
+        minor_version=8,
+        data={CONF_API_KEY: "test-api-key", CONF_REGION: "global"},
+        subentries_data=[
+            {
+                "subentry_type": SUBENTRY_TYPE_CONVERSATION,
+                "data": original,
+                "title": "Existing conversation",
+                "unique_id": "conv-1",
+            },
+            {
+                "subentry_type": SUBENTRY_TYPE_AI_TASK,
+                "data": DEFAULT_AI_TASK_OPTIONS.copy(),
+                "title": "AI Task",
+                "unique_id": None,
+            },
+        ],
+    )
+    entry.add_to_hass(hass)
+    conv_subentry = next(
+        sub
+        for sub in entry.subentries.values()
+        if sub.subentry_type == SUBENTRY_TYPE_CONVERSATION
+    )
+    ai_task_subentry = next(
+        sub
+        for sub in entry.subentries.values()
+        if sub.subentry_type == SUBENTRY_TYPE_AI_TASK
+    )
+    assert await async_migrate_entry(hass, entry)
+    assert entry.minor_version == 9
+    assert conv_subentry.data == {**original, CONF_WEB_SEARCH: saved_mode or "off"}
+    assert CONF_WEB_SEARCH not in ai_task_subentry.data
+    before = entry.as_dict()
+    assert await async_migrate_entry(hass, entry)
+    assert entry.as_dict() == before

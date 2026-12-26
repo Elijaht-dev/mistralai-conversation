@@ -31,6 +31,7 @@ from mistralai.client.conversations import Conversations  # noqa: F401
 from mistralai.client.files import Files  # noqa: F401
 from mistralai.client.models import BaseModelCard, FTModelCard
 from mistralai.client.models_ import Models  # noqa: F401
+from mistralai.client.types.basemodel import Unset
 from mistralai.extra.exceptions import RealtimeTranscriptionException
 from mistralai.extra.realtime.connection import (
     RealtimeConnection,
@@ -55,6 +56,8 @@ from .const import (
     MAX_TTS_AUDIO_BYTES,
     MAX_TTS_TEXT_LENGTH,
     MAX_VOICES,
+    REALTIME_STT_MODELS,
+    REALTIME_STT_STREAMING_DELAY_MS,
     REQUEST_TIMEOUT_MS,
     SETUP_TIMEOUT_MS,
     VOICE_LIST_PAGE_SIZE,
@@ -121,10 +124,32 @@ for _name in (
     "TranscriptionStreamDone",
     "CompletionArgs",
     "ConversationResponse",
+    "ConversationEvents",
+    "ConversationUsageInfo",
+    "ResponseStartedEvent",
+    "ResponseDoneEvent",
+    "ResponseErrorEvent",
+    "MessageOutputEvent",
+    "FunctionCallEvent",
+    "FunctionCallEntry",
+    "FunctionResultEntry",
+    "FunctionTool",
+    "Function",
+    "WebSearchTool",
+    "WebSearchPremiumTool",
+    "ToolExecutionStartedEvent",
+    "ToolExecutionDeltaEvent",
+    "ToolExecutionDoneEvent",
+    "AgentHandoffStartedEvent",
+    "AgentHandoffDoneEvent",
     "MessageInputEntry",
     "MessageOutputEntry",
     "TextChunk",
+    "ThinkChunk",
     "ImageURLChunk",
+    "DocumentURLChunk",
+    "ReferenceChunk",
+    "ToolReferenceChunk",
     "ImageGenerationTool",
     "ToolFileChunk",
     "ToolExecutionEntry",
@@ -132,6 +157,8 @@ for _name in (
     "ConversationInputs",
     "ConversationRequest",
     "ConversationRequestTool",
+    "ConversationStreamRequest",
+    "ConversationStreamRequestTool",
     "FilesAPIRoutesDownloadFileRequest",
     "FilesAPIRoutesDeleteFileRequest",
 ):
@@ -323,6 +350,98 @@ def _realtime_url(client: Mistral, model: str, path: str) -> tuple[str, dict[str
     return url, headers
 
 
+_SAFE_EVENT_TYPE = re.compile(r"^[a-z][a-z0-9._-]{0,63}$")
+
+
+def _safe_event_type(event: object) -> str | None:
+    """Return a protocol event name only when it looks like a safe token."""
+    if isinstance(event, UnknownRealtimeEvent) and isinstance(event.type, str):
+        return (
+            event.type if _SAFE_EVENT_TYPE.fullmatch(event.type) else "<unrecognized>"
+        )
+    return None
+
+
+def _safe_error_code(error: object) -> int | None:
+    """Return a numeric provider error code without logging error text."""
+    code = getattr(error, "code", None)
+    return code if isinstance(code, int) and not isinstance(code, bool) else None
+
+
+def _transport_debug_codes(err: BaseException) -> tuple[int | None, int | None]:
+    """Extract HTTP status and WebSocket close code without reason text."""
+    status: int | None = None
+    close_code: int | None = None
+    cause: BaseException | None = err
+    while cause is not None:
+        if isinstance(cause, InvalidStatus):
+            status = cause.response.status_code
+            break
+        if isinstance(cause, errors.MistralError):
+            status = cause.status_code
+            break
+        if isinstance(cause, ConnectionClosed):
+            close_code = cause.rcvd.code if cause.rcvd is not None else None
+            break
+        cause = cause.__cause__
+    return status, close_code
+
+
+def _validate_realtime_stt_session(
+    model: str,
+    language: str | None,
+    delay_ms: int | None,
+    updated: RealtimeEvent,
+) -> None:
+    """Validate STT session acknowledgement with sanitized debug details."""
+    if not isinstance(updated, models.RealtimeTranscriptionSessionUpdated):
+        LOGGER.debug(
+            "Mistral Realtime STT session update rejected for model %s "
+            "(reason=unexpected_event, event=%s, raw_type=%s, error_code=%s)",
+            model,
+            type(updated).__name__,
+            _safe_event_type(updated),
+            _safe_error_code(getattr(updated, "error", None)),
+        )
+        raise RealtimeError("Invalid Realtime session configuration")
+    session = updated.session
+    if (
+        session.audio_format.encoding != "pcm_s16le"
+        or session.audio_format.sample_rate != 16000
+    ):
+        LOGGER.debug(
+            "Mistral Realtime STT session update rejected for model %s "
+            "(reason=audio_format_mismatch, encoding=%s, sample_rate=%s)",
+            model,
+            session.audio_format.encoding,
+            session.audio_format.sample_rate,
+        )
+        raise RealtimeError("Invalid Realtime session configuration")
+    if language is not None and session.language != language:
+        actual_language = (
+            "unset"
+            if session.language is None or isinstance(session.language, Unset)
+            else "other"
+        )
+        LOGGER.debug(
+            "Mistral Realtime STT session update rejected for model %s "
+            "(reason=language_mismatch, expected_language=%s, actual_language=%s)",
+            model,
+            language,
+            actual_language,
+        )
+        raise RealtimeError("Invalid Realtime session configuration")
+    if delay_ms is not None and session.target_streaming_delay_ms != delay_ms:
+        LOGGER.debug(
+            "Mistral Realtime STT session update rejected for model %s "
+            "(reason=delay_mismatch, expected_delay_ms=%s, actual_delay_ms=%s)",
+            model,
+            delay_ms,
+            session.target_streaming_delay_ms,
+        )
+        raise RealtimeError("Invalid Realtime session configuration")
+
+
 @asynccontextmanager
 async def _connect_realtime(
     client: Mistral, model: str, *, language: str | None = None
@@ -344,20 +463,37 @@ async def _connect_realtime(
         async with asyncio.timeout_at(setup_deadline):
             event = parse_realtime_event(json.loads(await websocket.recv()))
             if not isinstance(event, models.RealtimeTranscriptionSessionCreated):
+                LOGGER.debug(
+                    "Mistral Realtime STT handshake rejected for model %s "
+                    "(event=%s, raw_type=%s, error_code=%s)",
+                    model,
+                    type(event).__name__,
+                    _safe_event_type(event),
+                    _safe_error_code(getattr(event, "error", None)),
+                )
                 raise RealtimeError("Invalid Realtime session handshake")
             connection = RealtimeConnection(websocket, event.session)
+            # Give documented Voxtral Realtime models more speech context while
+            # leaving unknown, custom and future model IDs on provider defaults.
+            delay_ms = (
+                REALTIME_STT_STREAMING_DELAY_MS
+                if model.casefold() in REALTIME_STT_MODELS
+                else None
+            )
             await connection.update_session(
                 models.AudioFormat(encoding="pcm_s16le", sample_rate=16000),
                 language=language,
+                target_streaming_delay_ms=delay_ms,
             )
             updated = parse_realtime_event(json.loads(await websocket.recv()))
-            if (
-                not isinstance(updated, models.RealtimeTranscriptionSessionUpdated)
-                or updated.session.audio_format.encoding != "pcm_s16le"
-                or updated.session.audio_format.sample_rate != 16000
-                or (language is not None and updated.session.language != language)
-            ):
-                raise RealtimeError("Invalid Realtime session configuration")
+            _validate_realtime_stt_session(model, language, delay_ms, updated)
+            LOGGER.debug(
+                "Mistral Realtime STT session ready for model %s "
+                "(delay_ms=%s, language_pinned=%s)",
+                model,
+                delay_ms,
+                language is not None,
+            )
         try:
             yield connection
         finally:
@@ -406,17 +542,31 @@ async def _receive_realtime_text(
     """Require a well-formed final response after all audio has been sent."""
     async for event in events:
         if isinstance(event, UnknownRealtimeEvent):
+            LOGGER.debug(
+                "Mistral Realtime STT unexpected event (raw_type=%s)",
+                _safe_event_type(event),
+            )
             raise RealtimeError("Invalid Realtime transcription event")
         if isinstance(event, models.RealtimeTranscriptionError):
             # error.code is documented as an internal code, not an HTTP status.
+            LOGGER.debug(
+                "Mistral Realtime STT rejected by provider (error_code=%s)",
+                _safe_error_code(event.error),
+            )
             raise RealtimeError("Realtime transcription was rejected")
         if isinstance(event, models.TranscriptionStreamDone):
             if not sender.done():
+                LOGGER.debug("Mistral Realtime STT ended before audio input completed")
                 raise RealtimeError("Realtime transcription ended before audio input")
             sender.result()
             if not event.text.strip():
+                LOGGER.debug("Mistral Realtime STT returned empty transcript")
                 raise RealtimeError("Realtime transcription returned empty text")
             return event.text
+    LOGGER.debug(
+        "Mistral Realtime STT stream ended without transcription.done (sender_done=%s)",
+        sender.done(),
+    )
     raise RealtimeError("Realtime transcription ended without a final result")
 
 
@@ -478,7 +628,18 @@ async def async_transcribe_realtime(
         ValueError,
         RuntimeError,
     ) as err:
-        raise _realtime_error(err) from None
+        classified = _realtime_error(err)
+        status, close_code = _transport_debug_codes(err)
+        LOGGER.debug(
+            "Mistral Realtime STT transport failed for model %s "
+            "(kind=%s, error=%s, status=%s, close_code=%s)",
+            model,
+            classified.kind.value,
+            type(err).__name__,
+            status,
+            close_code,
+        )
+        raise classified from None
 
 
 def _optional_string(value: object) -> str | None:
@@ -501,6 +662,79 @@ async def _speech_voice_matches(
     return requested in aliases and acknowledged in aliases
 
 
+async def _validate_realtime_speech_session(
+    client: Mistral,
+    model: str,
+    voice_id: str,
+    output_format: models.SpeechOutputFormat,
+    updated: RealtimeSpeechEvent,
+) -> str:
+    """Validate TTS session acknowledgement and return the safe voice ack mode."""
+    if not isinstance(updated, models.RealtimeSpeechSessionUpdated):
+        LOGGER.debug(
+            "Mistral Realtime TTS session update rejected for model %s "
+            "(reason=unexpected_event, event=%s, raw_type=%s, error_code=%s)",
+            model,
+            type(updated).__name__,
+            _safe_event_type(updated),
+            _safe_error_code(getattr(updated, "error", None)),
+        )
+        raise SpeechStreamError("tts_response_invalid")
+
+    session = updated.session
+    if session.response_format != output_format:
+        LOGGER.debug(
+            "Mistral Realtime TTS session update rejected for model %s "
+            "(reason=format_mismatch, expected_format=%s, actual_format=%s)",
+            model,
+            output_format,
+            session.response_format,
+        )
+        raise SpeechStreamError("tts_response_invalid")
+
+    if session.streaming_mode != "responsive":
+        LOGGER.debug(
+            "Mistral Realtime TTS session update rejected for model %s "
+            "(reason=streaming_mode_mismatch, actual_mode=%s)",
+            model,
+            session.streaming_mode,
+        )
+        raise SpeechStreamError("tts_response_invalid")
+
+    ack_voice = session.voice
+    if session.is_ref_audio:
+        # Mistral resolves named-slug presets and saved voices internally into
+        # reference audio, returning is_ref_audio=True with no voice string.
+        if ack_voice is not None and not isinstance(ack_voice, Unset):
+            LOGGER.debug(
+                "Mistral Realtime TTS session update rejected for model %s "
+                "(reason=ref_audio_voice_conflict, is_ref_audio=True, "
+                "voice_present=True)",
+                model,
+            )
+            raise SpeechStreamError("tts_response_invalid")
+        return "ref_audio"
+
+    if not isinstance(ack_voice, str) or not ack_voice:
+        LOGGER.debug(
+            "Mistral Realtime TTS session update rejected for model %s "
+            "(reason=voice_missing, is_ref_audio=False, voice_is_null=%s)",
+            model,
+            ack_voice is None,
+        )
+        raise SpeechStreamError("tts_response_invalid")
+
+    if not await _speech_voice_matches(client, voice_id, ack_voice):
+        LOGGER.debug(
+            "Mistral Realtime TTS session update rejected for model %s "
+            "(reason=voice_mismatch, is_ref_audio=False)",
+            model,
+        )
+        raise SpeechStreamError("tts_response_invalid")
+
+    return "exact" if ack_voice == voice_id else "alias"
+
+
 @asynccontextmanager
 async def _connect_realtime_speech(
     client: Mistral, model: str, voice_id: str, output_format: models.SpeechOutputFormat
@@ -519,6 +753,14 @@ async def _connect_realtime_speech(
         async with asyncio.timeout_at(deadline):
             created = parse_realtime_speech_event(json.loads(await websocket.recv()))
             if not isinstance(created, models.RealtimeSpeechSessionCreated):
+                LOGGER.debug(
+                    "Mistral Realtime TTS handshake rejected for model %s "
+                    "(event=%s, raw_type=%s, error_code=%s)",
+                    model,
+                    type(created).__name__,
+                    _safe_event_type(created),
+                    _safe_error_code(getattr(created, "error", None)),
+                )
                 raise SpeechStreamError("tts_response_invalid")
             connection = RealtimeSpeechConnection(websocket, created.session)
             await connection.update_session(
@@ -527,17 +769,16 @@ async def _connect_realtime_speech(
                 streaming_mode="responsive",
             )
             updated = parse_realtime_speech_event(json.loads(await websocket.recv()))
-            if (
-                not isinstance(updated, models.RealtimeSpeechSessionUpdated)
-                or updated.session.is_ref_audio
-                or updated.session.response_format != output_format
-                or updated.session.streaming_mode != "responsive"
-                or not isinstance(updated.session.voice, str)
-                or not await _speech_voice_matches(
-                    client, voice_id, updated.session.voice
-                )
-            ):
-                raise SpeechStreamError("tts_response_invalid")
+            voice_ack = await _validate_realtime_speech_session(
+                client, model, voice_id, output_format, updated
+            )
+            LOGGER.debug(
+                "Mistral Realtime TTS session ready for model %s "
+                "(format=%s, voice_ack=%s)",
+                model,
+                output_format,
+                voice_ack,
+            )
         try:
             yield connection
         finally:
@@ -551,13 +792,23 @@ async def _send_speech_text(
     size = 0
     async for delta in text:
         if not isinstance(delta, str):
+            LOGGER.debug(
+                "Mistral Realtime TTS text delta invalid (type=%s)",
+                type(delta).__name__,
+            )
             raise SpeechStreamError("tts_response_invalid")
         size += len(delta)
         if size > MAX_TTS_TEXT_LENGTH:
+            LOGGER.debug(
+                "Mistral Realtime TTS text exceeded limit (%d > %d chars)",
+                size,
+                MAX_TTS_TEXT_LENGTH,
+            )
             raise SpeechStreamError("tts_text_too_long")
         if delta:
             await connection.send_text(delta)
     if not size:
+        LOGGER.debug("Mistral Realtime TTS text stream was empty")
         raise SpeechStreamError("tts_response_empty")
     await connection.end()
 
@@ -602,6 +853,7 @@ async def _receive_speech_audio(
 ) -> None:
     """Require the provider's final event, then close this one-generation socket."""
     size = 0
+    deltas = 0
     # The SDK annotates events() as AsyncIterator, but implements an async
     # generator. Own its closure explicitly when we stop at the terminal event.
     events_generator = cast(AsyncGenerator[RealtimeSpeechEvent], connection.events())
@@ -609,19 +861,44 @@ async def _receive_speech_audio(
         async for event in events:
             if isinstance(event, models.RealtimeSpeechError):
                 # Internal provider error codes are not HTTP authentication statuses.
+                LOGGER.debug(
+                    "Mistral Realtime TTS rejected by provider "
+                    "(error_code=%s, deltas=%d, bytes=%d)",
+                    _safe_error_code(event.error),
+                    deltas,
+                    size,
+                )
                 raise RealtimeError("Realtime speech was rejected")
             if isinstance(event, models.SpeechStreamAudioDelta):
+                deltas += 1
                 chunk = base64.b64decode(event.audio_data, validate=True)
                 size += len(chunk)
                 if size > MAX_TTS_AUDIO_BYTES:
+                    LOGGER.debug(
+                        "Mistral Realtime TTS audio exceeded limit "
+                        "(%d > %d bytes, deltas=%d)",
+                        size,
+                        MAX_TTS_AUDIO_BYTES,
+                        deltas,
+                    )
                     raise SpeechStreamError("tts_audio_too_large")
                 if chunk:
                     queue.put(chunk)
             elif isinstance(event, models.SpeechStreamDone):
                 if not sender.done():
+                    LOGGER.debug(
+                        "Mistral Realtime TTS ended before text input finished "
+                        "(deltas=%d, bytes=%d)",
+                        deltas,
+                        size,
+                    )
                     raise SpeechStreamError("tts_response_invalid")
                 sender.result()
                 if not size:
+                    LOGGER.debug(
+                        "Mistral Realtime TTS finished without audio (deltas=%d)",
+                        deltas,
+                    )
                     raise SpeechStreamError("tts_response_empty")
                 # Match the SDK's speak_stream terminal-event contract. The live
                 # endpoint can close TCP after done without a WS close frame.
@@ -629,12 +906,27 @@ async def _receive_speech_audio(
                 await connection.close()
                 return
             else:
+                LOGGER.debug(
+                    "Mistral Realtime TTS unexpected event "
+                    "(event=%s, raw_type=%s, deltas=%d, bytes=%d)",
+                    type(event).__name__,
+                    _safe_event_type(event),
+                    deltas,
+                    size,
+                )
                 raise SpeechStreamError("tts_response_invalid")
     # SDK 3.7's event iterator consumes CancelledError. Restore cancellation so
     # the owning request deadline cannot be mistaken for an invalid response.
     current_task = asyncio.current_task()
     if current_task is not None and current_task.cancelling():
         raise asyncio.CancelledError
+    LOGGER.debug(
+        "Mistral Realtime TTS stream ended without speech.audio.done "
+        "(sender_done=%s, deltas=%d, bytes=%d)",
+        sender.done(),
+        deltas,
+        size,
+    )
     raise SpeechStreamError("tts_response_invalid")
 
 
@@ -690,10 +982,26 @@ async def _run_realtime_speech(
                     await asyncio.gather(sender, receiver, return_exceptions=True)
     except RealtimeError:
         raise
-    except binascii.Error, ValueError, TypeError:
+    except (binascii.Error, ValueError, TypeError) as err:
+        LOGGER.debug(
+            "Mistral Realtime TTS payload parse/decode failed for model %s (error=%s)",
+            request.model,
+            type(err).__name__,
+        )
         raise SpeechStreamError("tts_response_invalid") from None
     except Exception as err:
-        raise _speech_transport_error(err) from None
+        classified = _speech_transport_error(err)
+        status, close_code = _transport_debug_codes(err)
+        LOGGER.debug(
+            "Mistral Realtime TTS transport failed for model %s "
+            "(kind=%s, error=%s, status=%s, close_code=%s)",
+            request.model,
+            classified.kind.value,
+            type(err).__name__,
+            status,
+            close_code,
+        )
+        raise classified from None
     finally:
         with suppress(Exception):
             await request.text.aclose()

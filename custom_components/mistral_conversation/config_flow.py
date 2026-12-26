@@ -60,6 +60,7 @@ from .const import (
     CONF_TRANSCRIPTION_LANGUAGE,
     CONF_TRANSCRIPTION_MODE,
     CONF_VOICE_ID,
+    CONF_WEB_SEARCH,
     DEFAULT_AI_TASK_NAME,
     DEFAULT_CONVERSATION_NAME,
     DEFAULT_IMAGE_MODEL,
@@ -88,6 +89,8 @@ from .const import (
     SUBENTRY_TYPE_CONVERSATION,
     SUBENTRY_TYPE_STT,
     SUBENTRY_TYPE_TTS,
+    WEB_SEARCH_MODES,
+    WEB_SEARCH_OFF,
     ApiErrorKind,
     MistralModel,
     MistralVoice,
@@ -237,7 +240,7 @@ class MistralConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Mistral AI Conversation."""
 
     VERSION = 1
-    MINOR_VERSION = 8
+    MINOR_VERSION = 9
 
     @classmethod
     @callback
@@ -406,12 +409,14 @@ class ConversationSubentryFlowHandler(ConfigSubentryFlow):
     def _subentry_data(
         self, user_input: dict[str, Any], coordinator: MistralCoordinator
     ) -> tuple[str, dict[str, Any]]:
-        """Preserve hidden image settings and honor cleared Assist APIs."""
+        """Preserve hidden regional settings and honor cleared Assist APIs."""
         data = user_input.copy()
         name = data.pop(CONF_NAME)
         if self._subentry_type == SUBENTRY_TYPE_CONVERSATION:
             if not data.get(CONF_LLM_HASS_API):
                 data.pop(CONF_LLM_HASS_API, None)
+            if not coordinator.supports_web_search and CONF_WEB_SEARCH in self.options:
+                data[CONF_WEB_SEARCH] = self.options[CONF_WEB_SEARCH]
         elif (
             not coordinator.supports_image_generation
             and CONF_IMAGE_MODEL in self.options
@@ -446,7 +451,15 @@ class ConversationSubentryFlowHandler(ConfigSubentryFlow):
             ):
                 user_input = {**user_input, CONF_REASONING_EFFORT: fixed_setting[1]}
                 suggested = self.options | user_input
-            errors = validate_model_options(model, known, user_input)
+            errors = validate_model_options(
+                model,
+                known,
+                user_input,
+                supports_web_search=(
+                    self._subentry_type == SUBENTRY_TYPE_CONVERSATION
+                    and coordinator.supports_web_search
+                ),
+            )
             errors.update(
                 _validate_image_model(coordinator, self._subentry_type, user_input)
             )
@@ -538,6 +551,20 @@ class ConversationSubentryFlowHandler(ConfigSubentryFlow):
                     ),
                 }
             )
+            if coordinator.supports_web_search:
+                schema_fields[
+                    vol.Required(
+                        CONF_WEB_SEARCH,
+                        default=suggested.get(CONF_WEB_SEARCH, WEB_SEARCH_OFF),
+                    )
+                ] = SelectSelector(
+                    SelectSelectorConfig(
+                        options=list(WEB_SEARCH_MODES),
+                        mode=SelectSelectorMode.DROPDOWN,
+                        translation_key=CONF_WEB_SEARCH,
+                        sort=False,
+                    )
+                )
         elif coordinator.supports_image_generation:
             image_selector, image_default = _image_model_selector(suggested)
             schema_fields[vol.Required(CONF_IMAGE_MODEL, default=image_default)] = (

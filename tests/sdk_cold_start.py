@@ -62,6 +62,24 @@ async def exercise(api, client, endpoint: str) -> None:
         async with result:
             chunks = [chunk async for chunk in result]
         assert chunks[0].data.audio_data == "dGVzdA=="
+    elif endpoint == "web_search":
+        stream = await client.beta.conversations.start_stream_async(
+            model="test-model",
+            store=False,
+            instructions="Be concise.",
+            inputs=[api.models.MessageInputEntry(role="user", content="Hello")],
+            tools=[api.models.WebSearchTool()],
+            completion_args=api.models.CompletionArgs(
+                max_tokens=64, temperature=0.2, tool_choice="auto"
+            ),
+        )
+        async with stream:
+            events = [event async for event in stream]
+        assert any(
+            isinstance(event.data, api.models.MessageOutputEvent)
+            and event.data.content == "Hello"
+            for event in events
+        )
     elif endpoint.startswith("image_"):
         await exercise_image(api, client, endpoint)
     else:
@@ -97,6 +115,101 @@ async def exercise_image(api, client, endpoint: str) -> None:
         assert await api.async_delete_generated_file(client, "test-file")
     else:
         raise AssertionError(endpoint)
+
+
+def _success_response(httpx2, endpoint: str, request):
+    """Build a mocked 200 HTTP response for the requested SDK endpoint."""
+    if endpoint == "chat":
+        chunk = {
+            "id": "test-completion",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "test-model",
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {"role": "assistant", "content": "Hello"},
+                    "finish_reason": "stop",
+                }
+            ],
+        }
+        return httpx2.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            text=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n",
+        )
+    if endpoint == "stt":
+        return httpx2.Response(
+            200,
+            json={
+                "text": "Hello",
+                "model": "test-model",
+                "usage": {},
+                "language": "en",
+            },
+        )
+    if endpoint == "tts":
+        return httpx2.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            text=(
+                "event: speech.audio.delta\n"
+                'data: {"type":"speech.audio.delta","audio_data":"dGVzdA=="}'
+                "\n\n"
+            ),
+        )
+    if endpoint in ("voices", "realtime_tts_alias"):
+        if endpoint == "realtime_tts_alias":
+            assert request.url.path == "/v1/audio/voices/test-voice"
+            assert request.headers["Authorization"] == "Bearer test-api-key"
+        return voice_response(httpx2, endpoint)
+    if endpoint == "web_search":
+        return web_search_response(httpx2, request)
+    return (
+        image_response(httpx2, endpoint)
+        if endpoint.startswith("image_")
+        else httpx2.Response(200, json={"object": "list", "data": []})
+    )
+
+
+def web_search_response(httpx2, request):
+    """Verify the stateless Conversations request and return a mocked SSE stream."""
+    assert request.url.path == "/v1/conversations"
+    body = json.loads(request.content)
+    assert body["store"] is False
+    assert body["stream"] is True
+    assert body["tools"] == [{"type": "web_search"}]
+    events = [
+        {
+            "type": "conversation.response.started",
+            "conversation_id": "conv-1",
+        },
+        {
+            "type": "tool.execution.started",
+            "id": "t1",
+            "name": "web_search",
+            "arguments": "{}",
+        },
+        {"type": "tool.execution.done", "id": "t1", "name": "web_search"},
+        {"type": "message.output.delta", "id": "m1", "content": "Hello"},
+        {
+            "type": "conversation.response.done",
+            "usage": {
+                "prompt_tokens": 10,
+                "completion_tokens": 2,
+                "total_tokens": 12,
+                "connectors": {"web_search": 1},
+            },
+        },
+    ]
+    sse = "".join(
+        f"event: {item['type']}\ndata: {json.dumps(item)}\n\n" for item in events
+    )
+    return httpx2.Response(
+        200,
+        headers={"content-type": "text/event-stream"},
+        text=sse,
+    )
 
 
 def image_response(httpx2, endpoint: str):
@@ -237,55 +350,7 @@ async def main() -> None:
                 ]
             }
             return httpx2.Response(status, json=body)
-        if endpoint == "chat":
-            chunk = {
-                "id": "test-completion",
-                "object": "chat.completion.chunk",
-                "created": 0,
-                "model": "test-model",
-                "choices": [
-                    {
-                        "index": 0,
-                        "delta": {"role": "assistant", "content": "Hello"},
-                        "finish_reason": "stop",
-                    }
-                ],
-            }
-            return httpx2.Response(
-                200,
-                headers={"content-type": "text/event-stream"},
-                text=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n",
-            )
-        if endpoint == "stt":
-            return httpx2.Response(
-                200,
-                json={
-                    "text": "Hello",
-                    "model": "test-model",
-                    "usage": {},
-                    "language": "en",
-                },
-            )
-        if endpoint == "tts":
-            return httpx2.Response(
-                200,
-                headers={"content-type": "text/event-stream"},
-                text=(
-                    "event: speech.audio.delta\n"
-                    'data: {"type":"speech.audio.delta","audio_data":"dGVzdA=="}'
-                    "\n\n"
-                ),
-            )
-        if endpoint in ("voices", "realtime_tts_alias"):
-            if endpoint == "realtime_tts_alias":
-                assert request.url.path == "/v1/audio/voices/test-voice"
-                assert request.headers["Authorization"] == "Bearer test-api-key"
-            return voice_response(httpx2, endpoint)
-        return (
-            image_response(httpx2, endpoint)
-            if endpoint.startswith("image_")
-            else httpx2.Response(200, json={"object": "list", "data": []})
-        )
+        return _success_response(httpx2, endpoint, request)
 
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as transport:
         api.get_async_client = lambda hass: transport

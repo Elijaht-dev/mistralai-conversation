@@ -48,6 +48,8 @@ region and preserves explicit choices. The SDK server is restricted to Global,
 EU or US for both credential validation and the shared client. Realtime STT and
 TTS derive their WebSocket hosts from that client. An invalid server value
 stops client creation. Regional failures never trigger a retry on Global.
+Configuration migration 1.9 materializes `web_search: "off"` for existing
+Conversation subentries while preserving any explicit saved value.
 
 ### Models, conversation and tools
 
@@ -88,6 +90,23 @@ stops client creation. Regional failures never trigger a retry on Global.
 - Conversation replay omits external tool calls and their matched results
   while preserving user messages, replies and ordinary tool exchanges.
   Home Assistant's original chat log is not modified.
+- Conversation web search is opt-in (`off` by default) and available only on
+  Global. Leaving it disabled keeps Chat Completions and prompt caching
+  unchanged. When set to `standard` or `premium` on Global, Conversation routes
+  through `client.beta.conversations.start_stream_async` with `store=False`,
+  appends plain-spoken guidance once per request (without modifying saved
+  prompts or `ChatLog`), reserves one of the 128 declared tool slots for the
+  connector, replays stateless entries (excluding external tool pairs and
+  signed Chat Completions `ThinkChunk` payloads), enforces unambiguous call
+  identities, `FunctionCallEvent` confirmation status and terminal
+  `ResponseDoneEvent` completion before executing streamed/parallel Home
+  Assistant `FunctionTool` calls, ignores non-text citation chunks, fails
+  closed on blank or reasoning-only replies, and traces numeric
+  `connector_tokens`/`web_search_calls` without logging queries, search
+  results or unknown connector names. Incompatible settings (`safe_prompt=True`
+  or known unsupported Ministral 3 models) fail closed locally. On regional
+  endpoints, saved web-search choices are preserved and inactive without
+  retrying on Global.
 - Structured AI Task data uses native JSON-schema output.
 - AI Task evaluation is available on HA 2026.11 or newer and uses the entity's
   configured data model. Each request runs without tools or shared chat history.
@@ -118,6 +137,11 @@ entity tracks the request through WebSocket closure. Unload cancels active
 requests and waits for pending closures. A late cleanup failure cannot
 invalidate a delivered transcript.
 
+Documented Voxtral Realtime models (`3-1`, `3-0`, `3`, `2602` and their
+documented aliases) request a 720 ms streaming delay. The session must
+confirm that value before the first audio frame. Unknown and custom models
+omit the parameter.
+
 New STT entities follow the Assist pipeline language in both modes. Each entity
 can instead use automatic language detection or a fixed supported language.
 Assist metadata accepts both base language codes and their listed regional
@@ -137,11 +161,18 @@ HA's incremental text/audio interface to the official SDK speech protocol in
 overrides. Known speech modes and output formats are validated against discovery;
 missing metadata does not prohibit custom models. Voice selection is explicit.
 
-Realtime TTS validates its session acknowledgement and verifies UUID/slug voice
-aliases against the official voice record when the acknowledged identifier
-differs. An unrelated voice is rejected before text upload. Metadata lookup
-shares the 10-second setup deadline and preserves authentication, rate-limit
-and transport error classification.
+Realtime TTS validates its session acknowledgement. When Mistral echoes a
+voice identifier, UUID/slug aliases are verified against the official voice
+record and unrelated voices are rejected before text upload. When Mistral
+resolves a requested preset or saved voice internally into reference audio
+(`is_ref_audio=True` with no voice identifier), that acknowledgement is
+accepted without replacing the saved selection; contradictory states
+(`is_ref_audio=True` alongside a voice string, or `is_ref_audio=False` with
+no voice) still fail closed. Metadata lookup shares the 10-second setup
+deadline and preserves authentication, rate-limit and transport error
+classification. Sanitized debug logs record Realtime STT/TTS setup and failure
+categories without voice IDs, prompts, transcripts, audio or provider error
+text.
 It decodes each base64 delta strictly and requires a final speech event after
 input completion. It then closes the one-generation connection from the client
 side, following the SDK contract. The provider may end TCP without a WebSocket
@@ -251,16 +282,112 @@ checksum-verified libjpeg-turbo 3.2.1. Setup and commands are in
 
 ### Version 1.6.0 validation
 
-Local suites passed 804 tests on HA 2026.11.3 and 761 on each of HA 2026.10.4
+Automated validation completed on 2026-12-26 under Python 3.14.7 with Mistral
+SDK 3.11.0. Ruff formatting and lint, strict mypy on the primary baseline,
+dependency checks, English/French translation parity and offline HACS
+validation passed.
+
+| Home Assistant | Tests passed / skipped | Total coverage | Branch coverage |
+| --- | --- | --- | --- |
+| 2026.11.3 | 883 / 0 | 96.44% | 93.26% |
+| 2026.10.4 | 840 / 43 | 94.07% | 90.72% |
+| 2026.7.4 | 840 / 43 | 94.16% | 90.81% |
+
+Older HA baselines skip the 43 AI Task evaluation tests because that API
+requires HA 2026.11. Automated suites cover stateless Conversations web search
+(standard and premium), plain-spoken hint scoping, connector tool-slot
+reservation within the 128-tool cap, confirmation-status validation,
+post-completion and truncated-stream rejection, unambiguous call identity and
+fragmented-name assembly, recursive argument conflict detection, blank and
+reasoning-only rejection, Chat Completions/Conversations history switching,
+Global/EU/US round-trip preservation, migration 1.9, Realtime STT buffering and
+720 ms delay, and Realtime TTS `is_ref_audio` voice acknowledgements.
+
+After a native backup and SHA-256 rollback snapshot on Home Assistant 2026.12.3
+(Global), all 28 installed runtime files matched the 1.6.0 candidate after a
+full restart, preserving saved settings and Assist pipelines. Live in-HA checks
+passed:
+
+- Conversation web search (`mistral-5-nano`, `standard`): config flow rejected
+  `safe_prompt=True` and `ministral-8b-2512`; live French search succeeded in
+  4,266 ms with no source lines, raw URLs, markdown links or bracketed citation
+  IDs in spoken text; stateless follow-up succeeded (2,031 ms); live read-only
+  Assist `GetDateTime` tool round trip succeeded (2,734 ms).
+- Conversation (Chat Completions): fresh turn, follow-ups after one and two
+  local intents, read-only Assist tool round trip, structured AI Task data,
+  native evaluation (`noul`, `choice`, `score`) and PNG/PDF evaluation media.
+- Speech: Batch Mini/Small STT, Realtime STT on `voxtral-mini-transcribe-realtime-3-0`
+  and `3-1` with cancellation and recovery, Standard and Realtime TTS with the
+  saved voice (including early download close/recovery and native Assist
+  streaming with first audio at 2.16 s before intent completion at 6.72 s), and
+  Realtime TTS with `Marie - Neutral` WAV on `3-1` (16 kHz mono 16-bit
+  ESPHome-style conversion) and `3-0`.
+- Image generation: text-only and reference image generation with HA media
+  retrieval.
+
+Temporary entities, pipelines and media were removed, saved configuration and
+pipelines matched their pre-test snapshots, and observed HA logs contained zero
+integration warnings, errors or blocking-call lines. Independent ESPHome
+satellite confirmation was reported on issues #126 (1.6.0b1 post-VAD latency
+~0.20 s) and #129 (1.6.0b2 Realtime TTS playback); physical satellites,
+microphones and speakers were not tested directly on this host, and US audio
+requests were not tested.
+
+### Version 1.6.0b2 validation
+
+Local suites passed 826 tests on HA 2026.11.3 (96.03% total coverage, 92.39%
+branch coverage) and 783 tests on each of HA 2026.10.4 (88.90% branch coverage)
+and HA 2026.7.4 (89.01% branch coverage), with 43 evaluation skips on each
+older version. Ruff formatting/lint, strict mypy on the primary baseline,
+dependency checks and offline HACS validation passed.
+
+In isolated live checks from the HA 2026.12.3 host using Python 3.14, SDK
+3.11.0 and the patched transport on Global, Realtime TTS succeeded across all
+three voice-acknowledgement shapes: `ref_audio` (`Marie - Neutral` WAV on
+`voxtral-mini-tts-3-1` and `3-0`, and the saved preset MP3 on `3-1`),
+UUID-to-slug `alias` MP3, and `exact` slug MP3, while an unknown voice ID
+failed closed with WebSocket close code 1008. Realtime STT confirmed the 720 ms
+streaming delay and transcribed synthetic French audio on
+`voxtral-mini-transcribe-realtime-3-1`, `3-0`, `3`, `2602`,
+`voxtral-mini-realtime-2602` and `voxtral-mini-realtime-latest`. Captured
+integration debug logs excluded API keys, voice IDs, spoken text, transcripts
+and provider close reasons.
+
+After a native backup and verified rollback snapshot on HA 2026.12.3, all 27
+runtime files matched the candidate after a full restart. Live in-HA checks
+passed Realtime TTS with `Marie - Neutral` and ESPHome-style 16 kHz mono
+16-bit WAV conversion on `voxtral-mini-tts-3-1`, `Marie - Neutral` WAV on
+`voxtral-mini-tts-3-0`, Standard and Realtime TTS with the saved preset voice
+including early download closure/recovery and native Assist streaming (first
+audio at 1.83 s before intent completion at 4.74 s), Realtime STT on
+`voxtral-mini-transcribe-realtime-3-0` and `3-1` including cancellation and
+recovery, Mini and Small Batch STT, Conversation with local-intent follow-ups
+and a read-only tool, structured AI Task data, evaluation with PNG and PDF
+attachments, and image generation with and without a reference. Temporary
+entities and pipelines were removed, saved settings and pipelines matched their
+pre-test snapshots, and observed HA logs contained zero integration warnings,
+errors or blocking-call lines. The instance was restored to 1.6.0b1 with
+byte-identical files and settings. Physical satellites, microphones and
+speakers were not tested.
+
+### Version 1.6.0b1 validation
+
+Local suites passed 810 tests on HA 2026.11.3 and 767 on each of HA 2026.10.4
 and 2026.7.4, with 43 evaluation skips on each older version. Branch coverage
 ranged from 88.56% to 92.16%.
 
 On a backed-up HA 2026.12.3 instance, eight synthetic French commands went
 through Assist using Voxtral Mini Transcribe Realtime 3.1 on Global. The median
-time from `stt-vad-end` to `stt-end` fell from 1,232 ms to 177 ms. All eight
+time from `stt-vad-end` to `stt-end` fell from 1,232 ms to 197 ms. All eight
 normalized transcripts matched the expected words in both runs. The baseline
 was 1.4.0 with the same Realtime transport as 1.5.0. This measures the STT
 stage only. Physical satellites, microphones and speakers were not tested.
+
+In a separate comparison using 20 synthetic French phrases with simulated
+noise and reverberation, the 720 ms setting produced 17 word edits across
+122 reference words, compared with 23 at the provider default. Median time
+from the last audio frame to the final result increased from 179 to 195 ms.
+This small sample used a single synthetic voice.
 
 Live checks also passed Mini and Small Batch transcription, Realtime
 cancellation and recovery, Standard and Realtime TTS retrieval and decoding

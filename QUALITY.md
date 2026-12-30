@@ -319,6 +319,62 @@ checksum-verified libjpeg-turbo 3.2.1. Setup and commands are in
 
 ## Recorded validation
 
+### Version 1.7.0 validation
+
+Automated validation completed on 2026-12-30 under Python 3.14.7 with Mistral
+SDK 3.11.0. Ruff formatting and lint, strict mypy on the primary baseline,
+dependency checks, English/French translation parity and offline HACS
+validation passed.
+
+| Home Assistant | Tests passed / skipped | Total coverage | Branch coverage |
+| --- | --- | --- | --- |
+| 2026.12.3 | 976 / 0 | 95.84% | 92.57% |
+| 2026.10.4 | 933 / 43 | 93.77% | 90.39% |
+| 2026.7.4 | 933 / 43 | 93.85% | 90.47% |
+
+Older HA baselines skip the 43 AI Task evaluation tests because that API
+requires HA 2026.11. Automated suites cover tri-state `context_bias` capability
+discovery (`model_fields_set`), Batch multipart serialization and Realtime
+post-`session.created` vocabulary resolution, priming cancellation/timeout and
+iterator cleanup, Assist exposure/alias collection and NFKC deduplication,
+local phrase/byte limits, automatic pause/recovery warnings and unload
+cleanup, `coordinator.mark_connected()`, migration 1.10, diagnostics redaction,
+and collapsed **Advanced options** forms with simultaneous error surfacing
+across Account and all four entity types.
+
+Live and browser verification covered:
+
+- **Home Assistant 2026.12.4 (Global, backed up with SHA-256 rollback)**: all
+  29 candidate runtime files matched by SHA-256, `ha core check` and full
+  restart succeeded, migration `1.9 -> 1.10` materialized `custom_vocabulary`
+  and `assist_vocabulary` on the STT subentry only while preserving all four
+  subentries and byte-identical Assist pipelines, with zero integration
+  warnings, errors, blocking calls or repair issues.
+- **Live Mistral `/v1/models` and Batch `context_bias` A/B**: Global, EU and US
+  model discovery confirmed `context_bias: true` on Voxtral 3 and 3.1 Batch and
+  Realtime models and `context_bias: false` on Realtime `2602`/latest aliases.
+  With synthetic French audio, Batch transcription without hints misheard the
+  invented term `Kalyndor` as `Calendar`/`calendar`, whereas Batch with
+  `context_bias` transcribed `Kalyndor` and `Zephira` accurately on Global
+  (`voxtral-mini-transcribe-3-1` and `voxtral-small-transcribe-3-1`), EU and US
+  (`voxtral-mini-transcribe-3-1`), with zero false substitutions on an ordinary
+  command and HTTP 200 acceptance up to 256 phrases (8,397 UTF-8 bytes) and
+  comma/accented phrases. The instance was restored to its byte-identical 1.6.0
+  state afterwards.
+- **Home Assistant 2026.11.1 browser UI (English and French, local mock server
+  with no live API key)**: verified Account setup and all four entity forms
+  (Conversation, AI Task, STT, TTS) collapsed by default, basic setup without
+  expanding **Advanced options**, collapsed preservation on rename, explicit
+  clearing of custom phrases/instructions/Assist APIs across validation error
+  round trips, visible `HA-ALERT` rendering and auto-expansion for single and
+  simultaneous errors, `stt_vocabulary_paused` display and automatic recovery
+  in Repairs (EN and FR), and live diagnostics redaction.
+
+Live Realtime 3.1 WebSocket `context_bias` sessions, live in-HA Assist STT
+entity execution (rename/unexpose round trips), a full repeat of the
+non-STT live smoke matrix from 1.6.0, and physical microphones, satellites and
+speakers were not tested directly for this release.
+
 ### Version 1.6.0 validation
 
 Automated validation completed on 2026-12-26 under Python 3.14.7 with Mistral

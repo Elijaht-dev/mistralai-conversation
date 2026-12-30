@@ -342,7 +342,7 @@ cleanup, `coordinator.mark_connected()`, migration 1.10, diagnostics redaction,
 and collapsed **Advanced options** forms with simultaneous error surfacing
 across Account and all four entity types.
 
-Live and browser verification covered:
+Live and UI verification covered:
 
 - **Home Assistant 2026.12.4 (Global, backed up with SHA-256 rollback)**: all
   29 candidate runtime files matched by SHA-256, `ha core check` and full
@@ -361,14 +361,14 @@ Live and browser verification covered:
   command and HTTP 200 acceptance up to 256 phrases (8,397 UTF-8 bytes) and
   comma/accented phrases. The instance was restored to its byte-identical 1.6.0
   state afterwards.
-- **Home Assistant 2026.11.1 browser UI (English and French, local mock server
-  with no live API key)**: verified Account setup and all four entity forms
-  (Conversation, AI Task, STT, TTS) collapsed by default, basic setup without
-  expanding **Advanced options**, collapsed preservation on rename, explicit
-  clearing of custom phrases/instructions/Assist APIs across validation error
-  round trips, visible `HA-ALERT` rendering and auto-expansion for single and
-  simultaneous errors, `stt_vocabulary_paused` display and automatic recovery
-  in Repairs (EN and FR), and live diagnostics redaction.
+- **Home Assistant 2026.11.1 UI checks (English and French, simulated provider
+  responses)**: verified Account setup and all four entity forms (Conversation,
+  AI Task, STT, TTS) collapsed by default, basic setup without opening
+  **Advanced options**, collapsed preservation on rename, explicit clearing of
+  custom phrases, instructions and Assist APIs across validation errors,
+  visible error display and automatic expansion for single and simultaneous
+  errors, `stt_vocabulary_paused` warnings and automatic recovery in Repairs,
+  and diagnostics redaction.
 
 Live Realtime 3.1 WebSocket `context_bias` sessions, live in-HA Assist STT
 entity execution (rename/unexpose round trips), a full repeat of the

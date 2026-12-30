@@ -10,9 +10,13 @@ from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers.translation import async_get_translations
 from homeassistant.setup import async_setup_component
 
+from custom_components.mistral_conversation.config_flow import SECTION_ADVANCED
 from custom_components.mistral_conversation.const import (
     CONF_IMAGE_MODEL,
+    CONF_MAX_TOKENS,
     CONF_REASONING_EFFORT,
+    CONF_SAFE_PROMPT,
+    CONF_TEMPERATURE,
     DEFAULT_CONVERSATION_OPTIONS,
     DEFAULT_IMAGE_MODEL,
     DOMAIN,
@@ -21,6 +25,26 @@ from custom_components.mistral_conversation.const import (
     MistralModel,
 )
 from tests.ha import MockConfigEntry
+
+_ADVANCED_KEYS = {
+    CONF_MAX_TOKENS,
+    CONF_TEMPERATURE,
+    CONF_REASONING_EFFORT,
+    CONF_SAFE_PROMPT,
+}
+
+
+def _nested_chat_input(data: dict[str, object]) -> dict[str, object]:
+    """Split flat chat/AI Task options into top-level and Advanced section input."""
+    top = {k: v for k, v in data.items() if k not in _ADVANCED_KEYS}
+    adv = {k: v for k, v in data.items() if k in _ADVANCED_KEYS}
+    return {**top, SECTION_ADVANCED: adv}
+
+
+def _advanced_selector(data_schema, field: str):
+    """Return a selector nested inside the Advanced options section."""
+    advanced_schema = data_schema.schema[SECTION_ADVANCED].schema.schema
+    return next(value for key, value in advanced_schema.items() if key.schema == field)
 
 
 @pytest.mark.parametrize(
@@ -98,11 +122,7 @@ async def test_reconfigure_reasoning_choices(
         hass, subentry.subentry_id
     )
     assert result["type"] is FlowResultType.FORM
-    selector = next(
-        value
-        for key, value in result["data_schema"].schema.items()
-        if key.schema == CONF_REASONING_EFFORT
-    )
+    selector = _advanced_selector(result["data_schema"], CONF_REASONING_EFFORT)
     if isinstance(choices, dict):
         assert selector.selector_type == "constant"
         assert selector.config == choices
@@ -137,22 +157,33 @@ async def test_reconfigure_reasoning_choices(
     )
     data = dict(subentry.data)
 
-    user_input = {**data, CONF_NAME: subentry.title}
+    user_input = _nested_chat_input({**data, CONF_NAME: subentry.title})
     if isinstance(choices, dict):
-        user_input[CONF_REASONING_EFFORT] = choices["value"]
+        user_input[SECTION_ADVANCED][CONF_REASONING_EFFORT] = choices["value"]
     result = await hass.config_entries.subentries.async_configure(
         result["flow_id"], user_input
     )
     if error_key:
         assert result["type"] is FlowResultType.FORM
-        assert result["errors"] == {CONF_REASONING_EFFORT: error_key}
+        assert result["errors"] == {SECTION_ADVANCED: error_key}
+        assert not result["data_schema"].schema[SECTION_ADVANCED].options["collapsed"]
         assert subentry.data == data
+        fixed_input = {
+            **user_input,
+            SECTION_ADVANCED: {
+                **user_input[SECTION_ADVANCED],
+                CONF_REASONING_EFFORT: "auto",
+            },
+        }
         result = await hass.config_entries.subentries.async_configure(
-            result["flow_id"], {**user_input, CONF_REASONING_EFFORT: "auto"}
+            result["flow_id"], fixed_input
         )
         assert subentry.data[CONF_REASONING_EFFORT] == "auto"
     else:
-        assert subentry.data[CONF_REASONING_EFFORT] == user_input[CONF_REASONING_EFFORT]
+        assert (
+            subentry.data[CONF_REASONING_EFFORT]
+            == user_input[SECTION_ADVANCED][CONF_REASONING_EFFORT]
+        )
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reconfigure_successful"
     mock_provider.chat.stream_async.assert_not_awaited()
@@ -177,11 +208,7 @@ async def test_creation_keeps_dropdown_for_fixed_default(
         (mock_config_entry.entry_id, subentry_type),
         context={"source": config_entries.SOURCE_USER},
     )
-    selector = next(
-        value
-        for key, value in result["data_schema"].schema.items()
-        if key.schema == CONF_REASONING_EFFORT
-    )
+    selector = _advanced_selector(result["data_schema"], CONF_REASONING_EFFORT)
     assert selector.selector_type == "select"
     assert selector.config["options"] == ["auto", "none"]
 
@@ -199,12 +226,14 @@ async def test_model_change_revalidates_reasoning(
     # Nano's initial list omits xhigh, but a custom model can still accept it.
     result = await hass.config_entries.subentries.async_configure(
         result["flow_id"],
-        {
-            **DEFAULT_CONVERSATION_OPTIONS,
-            CONF_NAME: "Custom assistant",
-            CONF_MODEL: "ft:custom-model",
-            CONF_REASONING_EFFORT: "xhigh",
-        },
+        _nested_chat_input(
+            {
+                **DEFAULT_CONVERSATION_OPTIONS,
+                CONF_NAME: "Custom assistant",
+                CONF_MODEL: "ft:custom-model",
+                CONF_REASONING_EFFORT: "xhigh",
+            }
+        ),
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["data"][CONF_REASONING_EFFORT] == "xhigh"
@@ -222,15 +251,18 @@ async def test_custom_reasoning_rejects_invalid_value(
     )
     result = await hass.config_entries.subentries.async_configure(
         result["flow_id"],
-        {
-            **DEFAULT_CONVERSATION_OPTIONS,
-            CONF_NAME: "Custom assistant",
-            CONF_MODEL: "ft:custom-model",
-            CONF_REASONING_EFFORT: "invalid",
-        },
+        _nested_chat_input(
+            {
+                **DEFAULT_CONVERSATION_OPTIONS,
+                CONF_NAME: "Custom assistant",
+                CONF_MODEL: "ft:custom-model",
+                CONF_REASONING_EFFORT: "invalid",
+            }
+        ),
     )
     assert result["type"] is FlowResultType.FORM
-    assert result["errors"] == {CONF_REASONING_EFFORT: "model_reasoning_effort"}
+    assert result["errors"] == {SECTION_ADVANCED: "model_reasoning_effort"}
+    assert not result["data_schema"].schema[SECTION_ADVANCED].options["collapsed"]
 
 
 @pytest.mark.parametrize(
@@ -295,18 +327,16 @@ async def test_changed_reasoning_control_saves_once(
             (mock_config_entry.entry_id, subentry_type),
             context={"source": config_entries.SOURCE_USER},
         )
-        selector = next(
-            value
-            for key, value in result["data_schema"].schema.items()
-            if key.schema == CONF_REASONING_EFFORT
-        )
+        selector = _advanced_selector(result["data_schema"], CONF_REASONING_EFFORT)
         assert selector.selector_type == "select"
         assert selector.config["options"] == ["auto", "low", "high", "max"]
     else:
         result = await mock_config_entry.start_subentry_reconfigure_flow(
             hass, subentry.subentry_id
         )
-    changed_data = {**initial_data, CONF_NAME: subentry.title, CONF_MODEL: new_model}
+    changed_data = _nested_chat_input(
+        {**initial_data, CONF_NAME: subentry.title, CONF_MODEL: new_model}
+    )
     changed_data = result["data_schema"](changed_data)
     result = await hass.config_entries.subentries.async_configure(
         result["flow_id"], changed_data
@@ -324,11 +354,7 @@ async def test_changed_reasoning_control_saves_once(
     result = await mock_config_entry.start_subentry_reconfigure_flow(
         hass, subentry.subentry_id
     )
-    selector = next(
-        value
-        for key, value in result["data_schema"].schema.items()
-        if key.schema == CONF_REASONING_EFFORT
-    )
+    selector = _advanced_selector(result["data_schema"], CONF_REASONING_EFFORT)
     if new_model == "mistral-small-latest":
         assert selector.config["options"] == ["auto", "none", "high"]
     else:

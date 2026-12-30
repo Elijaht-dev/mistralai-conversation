@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+import re
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -18,11 +21,15 @@ from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType, InvalidData
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.translation import async_get_translations
 from mistralai.client.errors import NoResponseError
 
 from custom_components.mistral_conversation.api import MistralClientResources
+from custom_components.mistral_conversation.config_flow import SECTION_ADVANCED
 from custom_components.mistral_conversation.const import (
+    CONF_ASSIST_VOCABULARY,
+    CONF_CUSTOM_VOCABULARY,
     CONF_IMAGE_MODEL,
     CONF_MAX_TOKENS,
     CONF_NORMALIZE_AUDIO,
@@ -34,6 +41,7 @@ from custom_components.mistral_conversation.const import (
     CONF_TRANSCRIPTION_LANGUAGE,
     CONF_TRANSCRIPTION_MODE,
     CONF_VOICE_ID,
+    CONF_WEB_SEARCH,
     DEFAULT_AI_TASK_NAME,
     DEFAULT_AI_TASK_OPTIONS,
     DEFAULT_CONVERSATION_NAME,
@@ -48,11 +56,15 @@ from custom_components.mistral_conversation.const import (
     DEFAULT_TARGET_LOUDNESS,
     DEFAULT_TTS_MODEL,
     DOMAIN,
+    MAX_STT_VOCABULARY_PHRASE_BYTES,
+    MAX_STT_VOCABULARY_PHRASES,
+    MAX_STT_VOCABULARY_TOTAL_BYTES,
     REALTIME_STT_MODEL,
     SUBENTRY_TYPE_AI_TASK,
     SUBENTRY_TYPE_CONVERSATION,
     SUBENTRY_TYPE_STT,
     SUBENTRY_TYPE_TTS,
+    WEB_SEARCH_STANDARD,
     MistralModel,
     MistralVoice,
 )
@@ -79,6 +91,9 @@ async def test_user_form_and_create_entry(
         result["data_schema"], custom_serializer=cv.custom_serializer
     )
     assert not advanced["expanded"]
+    # HA frontend skips nested child defaults when an expandable section sets
+    # default={}, causing required child fields to fail submission while closed.
+    assert "default" not in advanced
     (selector,) = advanced["schema"]
     assert selector["default"] == "global"
     assert selector["selector"]["select"]["options"] == ["global", "eu", "us"]
@@ -240,6 +255,7 @@ async def test_api_key_form_errors(
     )
     assert advanced["name"] == "advanced"
     assert advanced["type"] == "expandable" and not advanced["expanded"]
+    assert "default" not in advanced
     assert field["selector"]["text"]["type"] == "password"
     assert "default" not in field and "suggested_value" not in field
     assert mock_config_entry.data[CONF_API_KEY] == "test-api-key"
@@ -338,6 +354,7 @@ async def test_reconfigure_loaded_account(
     assert field["name"] == CONF_API_KEY and not field["required"]
     assert advanced["name"] == "advanced"
     assert advanced["type"] == "expandable" and not advanced["expanded"]
+    assert "default" not in advanced
     assert field["selector"]["text"]["type"] == "password"
     assert "default" not in field and "suggested_value" not in field
 
@@ -458,13 +475,51 @@ async def test_resubmit_current_key(
     assert mock_init_component.__aexit__.await_count == int(reauth)
 
 
+_CHAT_ADVANCED_KEYS = {
+    CONF_MAX_TOKENS,
+    CONF_TEMPERATURE,
+    CONF_REASONING_EFFORT,
+    CONF_SAFE_PROMPT,
+}
+
+
+def _advanced_schema(data_schema):
+    """Return the inner voluptuous/probatio mapping for Advanced options."""
+    return data_schema.schema[SECTION_ADVANCED].schema.schema
+
+
+def _advanced_field(data_schema):
+    """Return the serialized expandable Advanced field definition."""
+    return next(
+        field
+        for field in to_field_list(data_schema, custom_serializer=cv.custom_serializer)
+        if field["name"] == SECTION_ADVANCED
+    )
+
+
 def _conversation_input(**updates: object) -> dict[str, object]:
-    """Return complete valid input for a conversation subentry."""
-    return {
+    """Return complete valid nested input for a conversation subentry."""
+    merged = {
         CONF_NAME: "Kitchen assistant",
         **DEFAULT_CONVERSATION_OPTIONS,
         **updates,
     }
+    top = {k: v for k, v in merged.items() if k not in _CHAT_ADVANCED_KEYS}
+    advanced = {k: v for k, v in merged.items() if k in _CHAT_ADVANCED_KEYS}
+    return {**top, SECTION_ADVANCED: advanced}
+
+
+def _ai_task_input(**updates: object) -> dict[str, object]:
+    """Return complete valid nested input for an AI Task subentry."""
+    merged = {
+        CONF_NAME: "Event summary",
+        **DEFAULT_AI_TASK_OPTIONS,
+        CONF_IMAGE_MODEL: DEFAULT_IMAGE_MODEL,
+        **updates,
+    }
+    top = {k: v for k, v in merged.items() if k not in _CHAT_ADVANCED_KEYS}
+    advanced = {k: v for k, v in merged.items() if k in _CHAT_ADVANCED_KEYS}
+    return {**top, SECTION_ADVANCED: advanced}
 
 
 async def test_create_conversation_subentry(
@@ -511,13 +566,14 @@ async def test_create_chat_only_subentry_removes_empty_api_list(
 
 
 @pytest.mark.parametrize(
-    ("model", "updates", "field", "error_key"),
+    ("model", "updates", "field", "error_key", "expect_expanded"),
     [
         (
             MistralModel(id="limited"),
             {CONF_MODEL: "limited"},
             CONF_MODEL,
             "model_no_tools",
+            False,
         ),
         (
             MistralModel(
@@ -527,8 +583,9 @@ async def test_create_chat_only_subentry_removes_empty_api_list(
                 CONF_MODEL: "mistral-small-latest",
                 CONF_REASONING_EFFORT: "low",
             },
-            CONF_REASONING_EFFORT,
+            SECTION_ADVANCED,
             "model_reasoning_effort",
+            True,
         ),
         (
             MistralModel(
@@ -541,8 +598,9 @@ async def test_create_chat_only_subentry_removes_empty_api_list(
                 CONF_MODEL: "limited",
                 CONF_MAX_TOKENS: 2048,
             },
-            CONF_MAX_TOKENS,
+            SECTION_ADVANCED,
             "max_tokens_context",
+            True,
         ),
     ],
 )
@@ -554,6 +612,7 @@ async def test_subentry_capability_validation(
     updates: dict[str, object],
     field: str,
     error_key: str,
+    expect_expanded: bool,
 ) -> None:
     """Known model metadata prevents incompatible agent settings."""
     mock_config_entry.runtime_data.async_set_updated_data([model])
@@ -568,6 +627,7 @@ async def test_subentry_capability_validation(
 
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {field: error_key}
+    assert _advanced_field(result["data_schema"])["expanded"] is expect_expanded
 
 
 async def test_custom_model_is_permitted(
@@ -669,11 +729,7 @@ async def test_create_ai_task_subentry(
 
     result = await hass.config_entries.subentries.async_configure(
         result["flow_id"],
-        {
-            CONF_NAME: "Event summary",
-            **DEFAULT_AI_TASK_OPTIONS,
-            CONF_IMAGE_MODEL: DEFAULT_IMAGE_MODEL,
-        },
+        _ai_task_input(),
     )
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
@@ -717,11 +773,12 @@ async def test_ai_task_custom_image_model_and_legacy_reconfigure(
 
     result = await hass.config_entries.subentries.async_configure(
         result["flow_id"],
-        {
-            CONF_NAME: subentry.title,
-            **DEFAULT_AI_TASK_OPTIONS,
-            CONF_IMAGE_MODEL: "ft:custom-image-model",
-        },
+        _ai_task_input(
+            **{
+                CONF_NAME: subentry.title,
+                CONF_IMAGE_MODEL: "ft:custom-image-model",
+            }
+        ),
     )
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reconfigure_successful"
@@ -777,12 +834,13 @@ async def test_create_stt_subentry(
         if getattr(marker, "schema", None) == CONF_MODEL
     )
     assert model_field.default() == REALTIME_STT_MODEL
-    language_selector = result["data_schema"].schema[CONF_TRANSCRIPTION_LANGUAGE]
+    advanced = _advanced_schema(result["data_schema"])
+    language_selector = advanced[CONF_TRANSCRIPTION_LANGUAGE]
     assert "fr" in language_selector.config["options"]
     assert "legacy" not in language_selector.config["options"]
     language_field = next(
         marker
-        for marker in result["data_schema"].schema
+        for marker in advanced
         if getattr(marker, "schema", None) == CONF_TRANSCRIPTION_LANGUAGE
     )
     assert language_field.default() == "pipeline"
@@ -800,6 +858,8 @@ async def test_create_stt_subentry(
         CONF_MODEL: selected_model,
         CONF_TRANSCRIPTION_MODE: "auto",
         CONF_TRANSCRIPTION_LANGUAGE: "pipeline",
+        CONF_CUSTOM_VOCABULARY: "",
+        CONF_ASSIST_VOCABULARY: False,
     }
 
     subentry = next(
@@ -844,6 +904,8 @@ async def test_create_stt_subentry_with_default_model(
         CONF_MODEL: REALTIME_STT_MODEL,
         CONF_TRANSCRIPTION_MODE: "auto",
         CONF_TRANSCRIPTION_LANGUAGE: "pipeline",
+        CONF_CUSTOM_VOCABULARY: "",
+        CONF_ASSIST_VOCABULARY: False,
     }
 
 
@@ -858,7 +920,10 @@ async def test_stt_language_round_trip(
     )
     result = await hass.config_entries.subentries.async_configure(
         result["flow_id"],
-        {CONF_NAME: "Language test", CONF_TRANSCRIPTION_LANGUAGE: language},
+        {
+            CONF_NAME: "Language test",
+            SECTION_ADVANCED: {CONF_TRANSCRIPTION_LANGUAGE: language},
+        },
     )
     assert result["data"][CONF_TRANSCRIPTION_LANGUAGE] == language
     subentry = next(
@@ -868,16 +933,16 @@ async def test_stt_language_round_trip(
     )
     for submitted, expected in [
         ({}, language),
-        ({CONF_TRANSCRIPTION_LANGUAGE: "de"}, "de"),
+        ({SECTION_ADVANCED: {CONF_TRANSCRIPTION_LANGUAGE: "de"}}, "de"),
     ]:
         result = await mock_config_entry.start_subentry_reconfigure_flow(
             hass, subentry.subentry_id
         )
         assert (
             "legacy"
-            not in result["data_schema"]
-            .schema[CONF_TRANSCRIPTION_LANGUAGE]
-            .config["options"]
+            not in _advanced_schema(result["data_schema"])[
+                CONF_TRANSCRIPTION_LANGUAGE
+            ].config["options"]
         )
         result = await hass.config_entries.subentries.async_configure(
             result["flow_id"], {CONF_NAME: "Language test", **submitted}
@@ -899,11 +964,14 @@ async def test_stt_legacy_language_only_offered_while_saved(
         result = await mock_config_entry.start_subentry_reconfigure_flow(
             hass, subentry.subentry_id
         )
-        selector = result["data_schema"].schema[CONF_TRANSCRIPTION_LANGUAGE]
+        selector = _advanced_schema(result["data_schema"])[CONF_TRANSCRIPTION_LANGUAGE]
         assert "legacy" in selector.config["options"]
         result = await hass.config_entries.subentries.async_configure(
             result["flow_id"],
-            {CONF_NAME: subentry.title, CONF_TRANSCRIPTION_LANGUAGE: language},
+            {
+                CONF_NAME: subentry.title,
+                SECTION_ADVANCED: {CONF_TRANSCRIPTION_LANGUAGE: language},
+            },
         )
         assert result["reason"] == "reconfigure_successful"
         assert subentry.data[CONF_TRANSCRIPTION_LANGUAGE] == language
@@ -912,9 +980,9 @@ async def test_stt_legacy_language_only_offered_while_saved(
     )
     assert (
         "legacy"
-        not in result["data_schema"]
-        .schema[CONF_TRANSCRIPTION_LANGUAGE]
-        .config["options"]
+        not in _advanced_schema(result["data_schema"])[
+            CONF_TRANSCRIPTION_LANGUAGE
+        ].config["options"]
     )
 
 
@@ -930,7 +998,10 @@ async def test_stt_invalid_language_selection(
     with pytest.raises(InvalidData):
         await hass.config_entries.subentries.async_configure(
             result["flow_id"],
-            {CONF_NAME: "Language test", CONF_TRANSCRIPTION_LANGUAGE: language},
+            {
+                CONF_NAME: "Language test",
+                SECTION_ADVANCED: {CONF_TRANSCRIPTION_LANGUAGE: language},
+            },
         )
 
 
@@ -996,12 +1067,15 @@ async def test_create_and_reconfigure_tts_subentry(
                 CONF_NAME: "Updated speaker",
                 CONF_MODEL: DEFAULT_TTS_MODEL,
                 CONF_VOICE_ID: "custom-voice-id",
-                CONF_NORMALIZE_AUDIO: False,
-                CONF_TARGET_LOUDNESS: -16.5,
+                SECTION_ADVANCED: {
+                    CONF_NORMALIZE_AUDIO: False,
+                    CONF_TARGET_LOUDNESS: -16.5,
+                },
             },
         )
     assert result["type"] is FlowResultType.FORM
-    assert result["errors"] == {CONF_TARGET_LOUDNESS: "target_loudness_invalid"}
+    assert result["errors"] == {SECTION_ADVANCED: "target_loudness_invalid"}
+    assert _advanced_field(result["data_schema"])["expanded"]
     to_field_list(result["data_schema"], custom_serializer=cv.custom_serializer)
     result = await hass.config_entries.subentries.async_configure(
         result["flow_id"],
@@ -1009,8 +1083,10 @@ async def test_create_and_reconfigure_tts_subentry(
             CONF_NAME: "Updated speaker",
             CONF_MODEL: DEFAULT_TTS_MODEL,
             CONF_VOICE_ID: "custom-voice-id",
-            CONF_NORMALIZE_AUDIO: False,
-            CONF_TARGET_LOUDNESS: -20,
+            SECTION_ADVANCED: {
+                CONF_NORMALIZE_AUDIO: False,
+                CONF_TARGET_LOUDNESS: -20,
+            },
         },
     )
 
@@ -1072,13 +1148,16 @@ async def test_realtime_tts_flow_rejects_normalization_and_known_offline_model(
         CONF_NAME: "Realtime speaker",
         CONF_MODEL: "ft:custom-tts",
         CONF_VOICE_ID: "test-voice",
-        CONF_SYNTHESIS_MODE: "realtime",
-        CONF_NORMALIZE_AUDIO: True,
+        SECTION_ADVANCED: {
+            CONF_SYNTHESIS_MODE: "realtime",
+            CONF_NORMALIZE_AUDIO: True,
+        },
     }
     result = await hass.config_entries.subentries.async_configure(
         result["flow_id"], settings
     )
-    assert result["errors"] == {CONF_NORMALIZE_AUDIO: "tts_realtime_normalization"}
+    assert result["errors"] == {SECTION_ADVANCED: "tts_realtime_normalization"}
+    assert _advanced_field(result["data_schema"])["expanded"]
     mock_config_entry.runtime_data.async_set_updated_data(
         [
             MistralModel(
@@ -1086,11 +1165,12 @@ async def test_realtime_tts_flow_rejects_normalization_and_known_offline_model(
             )
         ]
     )
-    settings[CONF_NORMALIZE_AUDIO] = False
+    settings[SECTION_ADVANCED][CONF_NORMALIZE_AUDIO] = False
     result = await hass.config_entries.subentries.async_configure(
         result["flow_id"], settings
     )
     assert result["errors"] == {CONF_MODEL: "model_no_synthesis_mode"}
+    assert _advanced_field(result["data_schema"])["expanded"]
     settings[CONF_MODEL] = "ft:unknown-tts"
     result = await hass.config_entries.subentries.async_configure(
         result["flow_id"], settings
@@ -1138,9 +1218,9 @@ async def test_model_presets_keep_custom_input_and_new_defaults(
         assert {"mistral-5-flash", "mistral-small-latest"} <= {
             option["value"] for option in options
         }
-        data = result["data_schema"]({})
-        assert data[CONF_TEMPERATURE] == 1
-        assert data[CONF_REASONING_EFFORT] == "low"
+        advanced_data = result["data_schema"]({SECTION_ADVANCED: {}})[SECTION_ADVANCED]
+        assert advanced_data[CONF_TEMPERATURE] == 1
+        assert advanced_data[CONF_REASONING_EFFORT] == "low"
 
 
 @pytest.mark.parametrize("surface", [SUBENTRY_TYPE_CONVERSATION, SUBENTRY_TYPE_AI_TASK])
@@ -1158,22 +1238,28 @@ async def test_switch_to_flash_requires_compatible_settings(
     result = await mock_config_entry.start_subentry_reconfigure_flow(
         hass, entry.subentry_id
     )
-    data = {**original, CONF_NAME: entry.title, CONF_MODEL: "mistral-5-flash"}
+    top_only = {k: v for k, v in original.items() if k not in _CHAT_ADVANCED_KEYS}
+    data = {**top_only, CONF_NAME: entry.title, CONF_MODEL: "mistral-5-flash"}
     result = await hass.config_entries.subentries.async_configure(
         result["flow_id"], data
     )
-    assert result["errors"] == {
-        CONF_TEMPERATURE: "model_temperature",
-        CONF_REASONING_EFFORT: "model_reasoning_effort",
-    }
+    assert result["errors"] == {SECTION_ADVANCED: "model_temperature_and_reasoning"}
+    assert _advanced_field(result["data_schema"])["expanded"]
     assert entry.data == original
-    assert result["data_schema"].schema[CONF_REASONING_EFFORT].config["options"] == [
+    assert _advanced_schema(result["data_schema"])[CONF_REASONING_EFFORT].config[
+        "options"
+    ] == [
         "auto",
         "low",
         "high",
         "max",
     ]
-    data.update({CONF_TEMPERATURE: 1.0, CONF_REASONING_EFFORT: "low"})
+    data[SECTION_ADVANCED] = {
+        CONF_MAX_TOKENS: original[CONF_MAX_TOKENS],
+        CONF_TEMPERATURE: 1.0,
+        CONF_REASONING_EFFORT: "low",
+        CONF_SAFE_PROMPT: original[CONF_SAFE_PROMPT],
+    }
     result = await hass.config_entries.subentries.async_configure(
         result["flow_id"], data
     )
@@ -1216,7 +1302,7 @@ async def test_stt_custom_realtime_mode_round_trip(
         {
             CONF_NAME: "Custom STT",
             CONF_MODEL: "ft:custom",
-            CONF_TRANSCRIPTION_MODE: "realtime",
+            SECTION_ADVANCED: {CONF_TRANSCRIPTION_MODE: "realtime"},
         },
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
@@ -1224,6 +1310,8 @@ async def test_stt_custom_realtime_mode_round_trip(
         CONF_MODEL: "ft:custom",
         CONF_TRANSCRIPTION_MODE: "realtime",
         CONF_TRANSCRIPTION_LANGUAGE: "pipeline",
+        CONF_CUSTOM_VOCABULARY: "",
+        CONF_ASSIST_VOCABULARY: False,
     }
     subentry = next(
         entry
@@ -1233,9 +1321,556 @@ async def test_stt_custom_realtime_mode_round_trip(
     result = await mock_config_entry.start_subentry_reconfigure_flow(
         hass, subentry.subentry_id
     )
+    advanced = _advanced_schema(result["data_schema"])
     mode = next(
         marker
-        for marker in result["data_schema"].schema
+        for marker in advanced
         if getattr(marker, "schema", None) == CONF_TRANSCRIPTION_MODE
     )
     assert mode.default() == "realtime"
+
+
+@pytest.mark.parametrize(
+    ("surface", "expected_top", "expected_advanced"),
+    [
+        (
+            SUBENTRY_TYPE_CONVERSATION,
+            [CONF_NAME, CONF_MODEL, CONF_PROMPT, CONF_LLM_HASS_API, CONF_WEB_SEARCH],
+            [
+                CONF_MAX_TOKENS,
+                CONF_TEMPERATURE,
+                CONF_REASONING_EFFORT,
+                CONF_SAFE_PROMPT,
+            ],
+        ),
+        (
+            SUBENTRY_TYPE_AI_TASK,
+            [CONF_NAME, CONF_MODEL, CONF_IMAGE_MODEL],
+            [
+                CONF_MAX_TOKENS,
+                CONF_TEMPERATURE,
+                CONF_REASONING_EFFORT,
+                CONF_SAFE_PROMPT,
+            ],
+        ),
+        (
+            SUBENTRY_TYPE_STT,
+            [CONF_NAME, CONF_MODEL],
+            [
+                CONF_TRANSCRIPTION_MODE,
+                CONF_TRANSCRIPTION_LANGUAGE,
+                CONF_CUSTOM_VOCABULARY,
+                CONF_ASSIST_VOCABULARY,
+            ],
+        ),
+        (
+            SUBENTRY_TYPE_TTS,
+            [CONF_NAME, CONF_MODEL, CONF_VOICE_ID],
+            [CONF_SYNTHESIS_MODE, CONF_NORMALIZE_AUDIO, CONF_TARGET_LOUDNESS],
+        ),
+    ],
+)
+async def test_all_four_entity_forms_collapse_advanced_options(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_init_component: MagicMock,
+    surface: str,
+    expected_top: list[str],
+    expected_advanced: list[str],
+) -> None:
+    """Every entity form exposes core fields up front and collapses Advanced."""
+    result = await hass.config_entries.subentries.async_init(
+        (mock_config_entry.entry_id, surface),
+        context={"source": config_entries.SOURCE_USER},
+    )
+    fields = to_field_list(
+        result["data_schema"], custom_serializer=cv.custom_serializer
+    )
+    assert [f["name"] for f in fields] == [*expected_top, SECTION_ADVANCED]
+    advanced = fields[-1]
+    assert advanced["type"] == "expandable"
+    assert advanced["expanded"] is False
+    assert "default" not in advanced
+    assert [f["name"] for f in advanced["schema"]] == expected_advanced
+
+
+async def test_renaming_all_four_entities_with_collapsed_advanced_preserves_settings(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_init_component: MagicMock,
+) -> None:
+    """Omitting the collapsed Advanced section preserves every saved entity option."""
+    mock_config_entry.runtime_data.async_set_updated_data(
+        [
+            MistralModel(
+                id="mistral-small-latest",
+                function_calling=True,
+                reasoning=True,
+                max_context_length=32768,
+            ),
+            MistralModel(
+                id="voxtral-mini-transcribe-3-1",
+                audio_transcription=True,
+                audio_transcription_modes=("offline",),
+                audio_transcription_context_bias=True,
+            ),
+            MistralModel(
+                id="voxtral-mini-tts-3-1",
+                audio_speech=True,
+                audio_speech_modes=("offline", "realtime"),
+            ),
+        ]
+    )
+
+    conv = next(
+        s
+        for s in mock_config_entry.subentries.values()
+        if s.subentry_type == SUBENTRY_TYPE_CONVERSATION
+    )
+    hass.config_entries.async_update_subentry(
+        mock_config_entry,
+        conv,
+        data={
+            **conv.data,
+            CONF_MAX_TOKENS: 1024,
+            CONF_TEMPERATURE: 0.45,
+            CONF_REASONING_EFFORT: "high",
+            CONF_SAFE_PROMPT: True,
+        },
+    )
+    conv_flow = await mock_config_entry.start_subentry_reconfigure_flow(
+        hass, conv.subentry_id
+    )
+    conv_saved = await hass.config_entries.subentries.async_configure(
+        conv_flow["flow_id"],
+        {
+            CONF_NAME: "Renamed agent",
+            CONF_MODEL: conv.data[CONF_MODEL],
+            CONF_PROMPT: conv.data[CONF_PROMPT],
+            CONF_LLM_HASS_API: conv.data[CONF_LLM_HASS_API],
+        },
+    )
+    assert conv_saved["reason"] == "reconfigure_successful"
+    assert conv.title == "Renamed agent"
+    assert conv.data[CONF_MAX_TOKENS] == 1024
+    assert conv.data[CONF_TEMPERATURE] == 0.45
+    assert conv.data[CONF_REASONING_EFFORT] == "high"
+    assert conv.data[CONF_SAFE_PROMPT] is True
+
+    ai_task = next(
+        s
+        for s in mock_config_entry.subentries.values()
+        if s.subentry_type == SUBENTRY_TYPE_AI_TASK
+    )
+    hass.config_entries.async_update_subentry(
+        mock_config_entry,
+        ai_task,
+        data={
+            **ai_task.data,
+            CONF_MAX_TOKENS: 512,
+            CONF_TEMPERATURE: 0.6,
+            CONF_SAFE_PROMPT: True,
+        },
+    )
+    ai_flow = await mock_config_entry.start_subentry_reconfigure_flow(
+        hass, ai_task.subentry_id
+    )
+    ai_saved = await hass.config_entries.subentries.async_configure(
+        ai_flow["flow_id"],
+        {
+            CONF_NAME: "Renamed AI Task",
+            CONF_MODEL: ai_task.data[CONF_MODEL],
+            CONF_IMAGE_MODEL: ai_task.data[CONF_IMAGE_MODEL],
+        },
+    )
+    assert ai_saved["reason"] == "reconfigure_successful"
+    assert ai_task.data[CONF_MAX_TOKENS] == 512
+    assert ai_task.data[CONF_TEMPERATURE] == 0.6
+    assert ai_task.data[CONF_SAFE_PROMPT] is True
+
+    stt_sub = next(
+        s
+        for s in mock_config_entry.subentries.values()
+        if s.subentry_type == SUBENTRY_TYPE_STT
+    )
+    hass.config_entries.async_update_subentry(
+        mock_config_entry,
+        stt_sub,
+        data={
+            CONF_MODEL: "voxtral-mini-transcribe-3-1",
+            CONF_TRANSCRIPTION_MODE: "batch",
+            CONF_TRANSCRIPTION_LANGUAGE: "legacy",
+            CONF_CUSTOM_VOCABULARY: "Klara Moreau\nSven",
+            CONF_ASSIST_VOCABULARY: True,
+        },
+    )
+    stt_flow = await mock_config_entry.start_subentry_reconfigure_flow(
+        hass, stt_sub.subentry_id
+    )
+    stt_saved = await hass.config_entries.subentries.async_configure(
+        stt_flow["flow_id"],
+        {CONF_NAME: "Renamed mic", CONF_MODEL: "voxtral-mini-transcribe-3-1"},
+    )
+    assert stt_saved["reason"] == "reconfigure_successful"
+    assert stt_sub.title == "Renamed mic"
+    assert stt_sub.data == {
+        CONF_MODEL: "voxtral-mini-transcribe-3-1",
+        CONF_TRANSCRIPTION_MODE: "batch",
+        CONF_TRANSCRIPTION_LANGUAGE: "legacy",
+        CONF_CUSTOM_VOCABULARY: "Klara Moreau\nSven",
+        CONF_ASSIST_VOCABULARY: True,
+    }
+
+    tts_create = await hass.config_entries.subentries.async_init(
+        (mock_config_entry.entry_id, SUBENTRY_TYPE_TTS),
+        context={"source": config_entries.SOURCE_USER},
+    )
+    tts_created = await hass.config_entries.subentries.async_configure(
+        tts_create["flow_id"],
+        {
+            CONF_NAME: "Original speaker",
+            CONF_MODEL: "voxtral-mini-tts-3-1",
+            CONF_VOICE_ID: "test-voice",
+            SECTION_ADVANCED: {
+                CONF_SYNTHESIS_MODE: "standard",
+                CONF_NORMALIZE_AUDIO: False,
+                CONF_TARGET_LOUDNESS: -21,
+            },
+        },
+    )
+    assert tts_created["type"] is FlowResultType.CREATE_ENTRY
+    tts_sub = next(
+        s
+        for s in mock_config_entry.subentries.values()
+        if s.subentry_type == SUBENTRY_TYPE_TTS
+    )
+    tts_flow = await mock_config_entry.start_subentry_reconfigure_flow(
+        hass, tts_sub.subentry_id
+    )
+    tts_saved = await hass.config_entries.subentries.async_configure(
+        tts_flow["flow_id"],
+        {
+            CONF_NAME: "Renamed speaker",
+            CONF_MODEL: "voxtral-mini-tts-3-1",
+            CONF_VOICE_ID: "test-voice",
+        },
+    )
+    assert tts_saved["reason"] == "reconfigure_successful"
+    assert tts_sub.title == "Renamed speaker"
+    assert tts_sub.data[CONF_NORMALIZE_AUDIO] is False
+    assert tts_sub.data[CONF_TARGET_LOUDNESS] == -21
+
+
+async def test_stt_vocabulary_create_reconfigure_clear_and_validation_errors(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_init_component: MagicMock,
+    issue_registry: ir.IssueRegistry,
+) -> None:
+    """STT custom phrases and Assist switch configure, validate and clear."""
+    flow = await hass.config_entries.subentries.async_init(
+        (mock_config_entry.entry_id, SUBENTRY_TYPE_STT),
+        context={"source": config_entries.SOURCE_USER},
+    )
+
+    # Reject overly long phrase, reopen Advanced and preserve user text.
+    long_phrase = "x" * (MAX_STT_VOCABULARY_PHRASE_BYTES + 1)
+    bad_len = await hass.config_entries.subentries.async_configure(
+        flow["flow_id"],
+        {
+            CONF_NAME: "Studio mic",
+            CONF_MODEL: "ft:custom-stt",
+            SECTION_ADVANCED: {
+                CONF_CUSTOM_VOCABULARY: long_phrase,
+                CONF_ASSIST_VOCABULARY: True,
+            },
+        },
+    )
+    assert bad_len["type"] is FlowResultType.FORM
+    assert bad_len["errors"] == {SECTION_ADVANCED: "vocabulary_phrase_too_long"}
+    assert bad_len["description_placeholders"] == {
+        "maximum_bytes": str(MAX_STT_VOCABULARY_PHRASE_BYTES)
+    }
+    assert _advanced_field(bad_len["data_schema"])["expanded"]
+    vocab_field = next(
+        f
+        for f in _advanced_field(bad_len["data_schema"])["schema"]
+        if f["name"] == CONF_CUSTOM_VOCABULARY
+    )
+    assert vocab_field["description"]["suggested_value"] == long_phrase
+
+    # Reject too many unique phrases.
+    too_many = "\n".join(f"term-{idx}" for idx in range(MAX_STT_VOCABULARY_PHRASES + 1))
+    bad_count = await hass.config_entries.subentries.async_configure(
+        flow["flow_id"],
+        {
+            CONF_NAME: "Studio mic",
+            CONF_MODEL: "ft:custom-stt",
+            SECTION_ADVANCED: {
+                CONF_CUSTOM_VOCABULARY: too_many,
+                CONF_ASSIST_VOCABULARY: True,
+            },
+        },
+    )
+    assert bad_count["errors"] == {SECTION_ADVANCED: "vocabulary_too_many_phrases"}
+    assert bad_count["description_placeholders"] == {
+        "maximum": str(MAX_STT_VOCABULARY_PHRASES)
+    }
+    assert _advanced_field(bad_count["data_schema"])["expanded"]
+
+    # Reject combined byte overflow.
+    too_large = "\n".join(f"{idx:02d}" + ("y" * 126) for idx in range(65))
+    bad_total = await hass.config_entries.subentries.async_configure(
+        flow["flow_id"],
+        {
+            CONF_NAME: "Studio mic",
+            CONF_MODEL: "ft:custom-stt",
+            SECTION_ADVANCED: {
+                CONF_CUSTOM_VOCABULARY: too_large,
+                CONF_ASSIST_VOCABULARY: True,
+            },
+        },
+    )
+    assert bad_total["errors"] == {SECTION_ADVANCED: "vocabulary_too_large"}
+    assert bad_total["description_placeholders"] == {
+        "maximum_bytes": str(MAX_STT_VOCABULARY_TOTAL_BYTES)
+    }
+
+    # Saving valid phrases on an unknown custom model succeeds and warns (paused).
+    created = await hass.config_entries.subentries.async_configure(
+        flow["flow_id"],
+        {
+            CONF_NAME: "Studio mic",
+            CONF_MODEL: "ft:custom-stt",
+            SECTION_ADVANCED: {
+                CONF_CUSTOM_VOCABULARY: "  Klara Moreau \n\nklara moreau\nCafé-Théâtre",
+                CONF_ASSIST_VOCABULARY: True,
+            },
+        },
+    )
+    assert created["type"] is FlowResultType.CREATE_ENTRY
+    assert created["data"][CONF_CUSTOM_VOCABULARY] == "Klara Moreau\nCafé-Théâtre"
+    assert created["data"][CONF_ASSIST_VOCABULARY] is True
+    await hass.async_block_till_done()
+
+    subentry = next(
+        s for s in mock_config_entry.subentries.values() if s.title == "Studio mic"
+    )
+    paused_issue_id = f"stt_vocabulary_paused_{subentry.subentry_id}"
+    assert issue_registry.async_get_issue(DOMAIN, paused_issue_id) is not None
+
+    # Clearing custom phrases via omitted optional field inside Advanced (frontend
+    # behavior) clears phrases without changing the Assist switch.
+    reconfig = await mock_config_entry.start_subentry_reconfigure_flow(
+        hass, subentry.subentry_id
+    )
+    cleared = await hass.config_entries.subentries.async_configure(
+        reconfig["flow_id"],
+        {
+            CONF_NAME: "Studio mic",
+            CONF_MODEL: "ft:custom-stt",
+            SECTION_ADVANCED: {
+                CONF_TRANSCRIPTION_MODE: "auto",
+                CONF_TRANSCRIPTION_LANGUAGE: "pipeline",
+                CONF_ASSIST_VOCABULARY: True,
+            },
+        },
+    )
+    assert cleared["reason"] == "reconfigure_successful"
+    await hass.async_block_till_done()
+    assert subentry.data[CONF_CUSTOM_VOCABULARY] == ""
+    assert subentry.data[CONF_ASSIST_VOCABULARY] is True
+    assert issue_registry.async_get_issue(DOMAIN, paused_issue_id) is not None
+
+    # Turning off the Assist switch with explicit False clears the warning.
+    reconfig = await mock_config_entry.start_subentry_reconfigure_flow(
+        hass, subentry.subentry_id
+    )
+    disabled = await hass.config_entries.subentries.async_configure(
+        reconfig["flow_id"],
+        {
+            CONF_NAME: "Studio mic",
+            CONF_MODEL: "ft:custom-stt",
+            SECTION_ADVANCED: {
+                CONF_TRANSCRIPTION_MODE: "auto",
+                CONF_TRANSCRIPTION_LANGUAGE: "pipeline",
+                CONF_CUSTOM_VOCABULARY: "",
+                CONF_ASSIST_VOCABULARY: False,
+            },
+        },
+    )
+    assert disabled["reason"] == "reconfigure_successful"
+    await hass.async_block_till_done()
+    assert subentry.data[CONF_ASSIST_VOCABULARY] is False
+    assert issue_registry.async_get_issue(DOMAIN, paused_issue_id) is None
+
+
+async def test_web_search_reopens_collapsed_advanced_on_safe_prompt_conflict(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_init_component: MagicMock,
+) -> None:
+    """Enabling Web search while safe_prompt is hidden in Advanced reopens Advanced."""
+    conv = next(
+        s
+        for s in mock_config_entry.subentries.values()
+        if s.subentry_type == SUBENTRY_TYPE_CONVERSATION
+    )
+    hass.config_entries.async_update_subentry(
+        mock_config_entry,
+        conv,
+        data={**conv.data, CONF_SAFE_PROMPT: True},
+    )
+    flow = await mock_config_entry.start_subentry_reconfigure_flow(
+        hass, conv.subentry_id
+    )
+    assert _advanced_field(flow["data_schema"])["expanded"] is False
+
+    conflict = await hass.config_entries.subentries.async_configure(
+        flow["flow_id"],
+        {
+            CONF_NAME: conv.title,
+            CONF_MODEL: conv.data[CONF_MODEL],
+            CONF_LLM_HASS_API: [],
+            CONF_WEB_SEARCH: WEB_SEARCH_STANDARD,
+        },
+    )
+    assert conflict["type"] is FlowResultType.FORM
+    assert conflict["errors"] == {SECTION_ADVANCED: "web_search_safe_prompt"}
+    assert _advanced_field(conflict["data_schema"])["expanded"] is True
+    # The user's selected web search mode is preserved on reopen.
+    web_search_field = next(
+        f
+        for f in to_field_list(
+            conflict["data_schema"], custom_serializer=cv.custom_serializer
+        )
+        if f["name"] == CONF_WEB_SEARCH
+    )
+    assert web_search_field["default"] == WEB_SEARCH_STANDARD
+
+
+def test_en_and_fr_translation_keys_and_placeholders_match() -> None:
+    """EN and FR translations keep identical keys and placeholders."""
+    translations_dir = (
+        Path(__file__).resolve().parents[1]
+        / "custom_components"
+        / "mistral_conversation"
+        / "translations"
+    )
+    en = json.loads((translations_dir / "en.json").read_text(encoding="utf-8"))
+    fr = json.loads((translations_dir / "fr.json").read_text(encoding="utf-8"))
+
+    def collect(obj: object, prefix: str = "") -> dict[str, set[str]]:
+        if isinstance(obj, dict):
+            result: dict[str, set[str]] = {}
+            for key, val in obj.items():
+                child = f"{prefix}.{key}" if prefix else key
+                result.update(collect(val, child))
+            return result
+        if isinstance(obj, str):
+            return {prefix: set(re.findall(r"\{[a-zA-Z0-9_]+\}", obj))}
+        return {prefix: set()}
+
+    en_leaves = collect(en)
+    fr_leaves = collect(fr)
+    assert en_leaves == fr_leaves
+
+
+async def test_en_and_fr_subentry_section_and_issue_translations(
+    hass: HomeAssistant,
+) -> None:
+    """Home Assistant resolves Advanced section labels and paused warnings."""
+    for language in ("en", "fr"):
+        subentries = await async_get_translations(
+            hass, language, "config_subentries", {DOMAIN}
+        )
+        issues = await async_get_translations(hass, language, "issues", {DOMAIN})
+        for surface in (
+            SUBENTRY_TYPE_CONVERSATION,
+            SUBENTRY_TYPE_AI_TASK,
+            SUBENTRY_TYPE_STT,
+            SUBENTRY_TYPE_TTS,
+        ):
+            prefix = (
+                f"component.{DOMAIN}.config_subentries.{surface}.step.init"
+                f".sections.{SECTION_ADVANCED}"
+            )
+            assert subentries[f"{prefix}.name"]
+        stt_prefix = (
+            f"component.{DOMAIN}.config_subentries.{SUBENTRY_TYPE_STT}.step.init"
+            f".sections.{SECTION_ADVANCED}"
+        )
+        assert subentries[f"{stt_prefix}.data.{CONF_CUSTOM_VOCABULARY}"]
+        assert subentries[f"{stt_prefix}.data.{CONF_ASSIST_VOCABULARY}"]
+        assert subentries[f"{stt_prefix}.data_description.{CONF_CUSTOM_VOCABULARY}"]
+        assert subentries[f"{stt_prefix}.data_description.{CONF_ASSIST_VOCABULARY}"]
+        assert issues[f"component.{DOMAIN}.issues.stt_vocabulary_paused.title"]
+        assert issues[f"component.{DOMAIN}.issues.stt_vocabulary_paused.description"]
+
+
+async def test_multiple_advanced_errors_remain_visible_simultaneously(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_init_component: MagicMock,
+) -> None:
+    """Multiple conflicting Advanced settings surface together without dropping any."""
+    mock_config_entry.runtime_data.async_set_updated_data(
+        [
+            MistralModel(
+                id="mistral-5-flash",
+                function_calling=True,
+                reasoning=True,
+                max_context_length=1024,
+            )
+        ]
+    )
+    conv_flow = await hass.config_entries.subentries.async_init(
+        (mock_config_entry.entry_id, SUBENTRY_TYPE_CONVERSATION),
+        context={"source": config_entries.SOURCE_USER},
+    )
+    conv_res = await hass.config_entries.subentries.async_configure(
+        conv_flow["flow_id"],
+        {
+            CONF_NAME: "All conflicts",
+            CONF_MODEL: "mistral-5-flash",
+            CONF_LLM_HASS_API: [],
+            CONF_WEB_SEARCH: WEB_SEARCH_STANDARD,
+            SECTION_ADVANCED: {
+                CONF_MAX_TOKENS: 2048,
+                CONF_TEMPERATURE: 0.2,
+                CONF_REASONING_EFFORT: "none",
+                CONF_SAFE_PROMPT: True,
+            },
+        },
+    )
+    assert conv_res["type"] is FlowResultType.FORM
+    assert conv_res["errors"] == {
+        CONF_WEB_SEARCH: "web_search_safe_prompt",
+        SECTION_ADVANCED: "model_temperature_and_reasoning",
+        "base": "max_tokens_context",
+    }
+    assert _advanced_field(conv_res["data_schema"])["expanded"] is True
+
+    tts_flow = await hass.config_entries.subentries.async_init(
+        (mock_config_entry.entry_id, SUBENTRY_TYPE_TTS),
+        context={"source": config_entries.SOURCE_USER},
+    )
+    tts_res = await hass.config_entries.subentries.async_configure(
+        tts_flow["flow_id"],
+        {
+            CONF_NAME: "Dual TTS error",
+            CONF_MODEL: "ft:custom-tts",
+            CONF_VOICE_ID: "test-voice",
+            SECTION_ADVANCED: {
+                CONF_SYNTHESIS_MODE: "realtime",
+                CONF_NORMALIZE_AUDIO: True,
+                CONF_TARGET_LOUDNESS: -16.5,
+            },
+        },
+    )
+    assert tts_res["type"] is FlowResultType.FORM
+    assert tts_res["errors"] == {
+        SECTION_ADVANCED: "tts_realtime_normalization",
+        "base": "target_loudness_invalid",
+    }
+    assert _advanced_field(tts_res["data_schema"])["expanded"] is True

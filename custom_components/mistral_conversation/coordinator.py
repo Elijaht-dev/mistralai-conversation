@@ -8,7 +8,7 @@ from typing import override
 import httpx2
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_API_KEY, CONF_REGION
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from mistralai.client import Mistral
@@ -49,6 +49,7 @@ class MistralCoordinator(DataUpdateCoordinator[list[MistralModel]]):
         )
         self._region: str = config_entry.data.get(CONF_REGION, DEFAULT_REGION)
         self._audio_normalizer: AudioNormalizer | None = None
+        self._unsub_issue_listener: CALLBACK_TYPE | None = None
 
     @property
     def client(self) -> Mistral:
@@ -64,12 +65,33 @@ class MistralCoordinator(DataUpdateCoordinator[list[MistralModel]]):
             self._region,
         )
 
+    @callback
+    def attach_issue_listener(self, listener: CALLBACK_TYPE) -> CALLBACK_TYPE:
+        """Register the entry issue listener so unload detaches it before closing."""
+        self.detach_issue_listener()
+        self._unsub_issue_listener = self.async_add_listener(listener)
+        return self.detach_issue_listener
+
+    @callback
+    def detach_issue_listener(self) -> None:
+        """Detach the issue listener if still registered."""
+        if self._unsub_issue_listener is not None:
+            unsub = self._unsub_issue_listener
+            self._unsub_issue_listener = None
+            unsub()
+
     async def async_close(self) -> None:
         """Close resources created by the coordinator."""
+        self.detach_issue_listener()
         if self._audio_normalizer is not None:
             await self._audio_normalizer.async_close()
         if hasattr(self, "_resources"):
             await async_close_client(self.hass, self._resources)
+
+    @property
+    def region(self) -> str:
+        """Return the configured processing region for this account."""
+        return self._region
 
     @property
     def supports_image_generation(self) -> bool:
@@ -93,6 +115,15 @@ class MistralCoordinator(DataUpdateCoordinator[list[MistralModel]]):
         """Update data and restore the normal refresh interval."""
         self.update_interval = UPDATE_INTERVAL_CONNECTED
         super().async_set_updated_data(data)
+
+    @callback
+    def mark_connected(self) -> None:
+        """Restore availability after recovery without deferring discovery."""
+        if (
+            not self.last_update_success
+            or self.update_interval != UPDATE_INTERVAL_CONNECTED
+        ):
+            self.async_set_updated_data(self.data or [])
 
     async def async_update_data(self) -> list[MistralModel]:
         """Fetch current model metadata from Mistral."""

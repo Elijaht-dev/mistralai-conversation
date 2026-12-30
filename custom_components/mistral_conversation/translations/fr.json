@@ -81,6 +81,7 @@
         "model_no_reasoning": "Le modèle sélectionné n'indique pas prendre en charge le raisonnement.",
         "model_reasoning_effort": "Ce modèle ne prend pas en charge ce réglage. Vérifiez le champ Raisonnement avant d’enregistrer.",
         "model_temperature": "Réglez la température sur 1 pour Mistral 5 Nano et Flash.",
+        "model_temperature_and_reasoning": "Réglez la température sur 1 et choisissez un réglage de raisonnement pris en charge dans les options avancées pour Mistral 5 Nano et Flash.",
         "model_no_tools": "Le modèle sélectionné n'indique pas prendre en charge les appels de fonction.",
         "model_no_chat": "Le modèle sélectionné ne prend pas en charge les conversations."
       },
@@ -92,23 +93,32 @@
         "init": {
           "data": {
             "image_model": "Modèle pilotant l’outil de génération d’images",
-            "max_tokens": "Nombre maximal de jetons de réponse",
             "model": "Modèle pour les tâches de données",
-            "name": "Nom",
-            "reasoning_effort": "Raisonnement",
-            "safe_prompt": "Activer le message de sécurité Mistral",
-            "temperature": "Température"
+            "name": "Nom"
           },
           "data_description": {
             "image_model": "Choisissez le modèle Mistral qui interprète vos instructions et références, puis appelle l’outil de génération d’images. Ce réglage ne sélectionne pas le moteur qui produit l’image. Il est indépendant du modèle de génération de données et accepte les identifiants personnalisés.",
-            "max_tokens": "Nombre maximal de jetons que Mistral peut générer pour les tâches de données et d’évaluation. L’entrée et la sortie doivent tenir ensemble dans la fenêtre de contexte du modèle.",
             "model": "Choisissez le modèle pour la génération de données et l’évaluation. Vous pouvez saisir l’identifiant d’un modèle personnalisé ou affiné.",
-            "name": "Nom affiché pour cette entité de tâche IA dans Home Assistant.",
-            "reasoning_effort": "Pour les tâches de données et d’évaluation. Automatique utilise le réglage du fournisseur. Les modèles au raisonnement fixe appliquent leur seul comportement possible à l’enregistrement.",
-            "safe_prompt": "Pour les tâches de données et d’évaluation. Demander à Mistral d’ajouter son message de sécurité avant la tâche.",
-            "temperature": "Pour les tâches de données et d’évaluation. Une valeur faible rend les réponses plus prévisibles. Une valeur élevée les rend plus variées."
+            "name": "Nom affiché pour cette entité de tâche IA dans Home Assistant."
           },
           "description": "Configurez Mistral pour les tâches IA de Home Assistant. Les tâches de données et d’évaluation acceptent les images et les PDF sur les modèles compatibles. L’évaluation nécessite Home Assistant 2026.11 ou une version ultérieure. Les tâches d’images acceptent des images de référence.",
+          "sections": {
+            "advanced": {
+              "name": "Options avancées",
+              "data": {
+                "max_tokens": "Nombre maximal de jetons de réponse",
+                "reasoning_effort": "Raisonnement",
+                "safe_prompt": "Activer le message de sécurité Mistral",
+                "temperature": "Température"
+              },
+              "data_description": {
+                "max_tokens": "Nombre maximal de jetons que Mistral peut générer pour les tâches de données et d’évaluation. L’entrée et la sortie doivent tenir ensemble dans la fenêtre de contexte du modèle.",
+                "reasoning_effort": "Pour les tâches de données et d’évaluation. Automatique utilise le réglage du fournisseur. Les modèles au raisonnement fixe appliquent leur seul comportement possible à l’enregistrement.",
+                "safe_prompt": "Pour les tâches de données et d’évaluation. Demander à Mistral d’ajouter son message de sécurité avant la tâche.",
+                "temperature": "Pour les tâches de données et d’évaluation. Une valeur faible rend les réponses plus prévisibles. Une valeur élevée les rend plus variées."
+              }
+            }
+          },
           "title": "Tâche IA Mistral"
         }
       }
@@ -125,6 +135,7 @@
         "model_no_reasoning": "Le modèle sélectionné n'indique pas prendre en charge le raisonnement.",
         "model_reasoning_effort": "Ce modèle ne prend pas en charge ce réglage. Vérifiez le champ Raisonnement avant d’enregistrer.",
         "model_temperature": "Réglez la température sur 1 pour Mistral 5 Nano et Flash.",
+        "model_temperature_and_reasoning": "Réglez la température sur 1 et choisissez un réglage de raisonnement pris en charge dans les options avancées pour Mistral 5 Nano et Flash.",
         "model_no_tools": "Le modèle sélectionné n'indique pas prendre en charge les appels de fonction. Désélectionnez les API Home Assistant ou choisissez un autre modèle.",
         "model_no_chat": "Le modèle sélectionné ne prend pas en charge les conversations.",
         "model_no_web_search": "Le modèle sélectionné ne prend pas en charge la recherche web intégrée de Mistral. Choisissez un autre modèle ou désactivez la recherche web.",
@@ -139,27 +150,36 @@
         "init": {
           "data": {
             "llm_hass_api": "API Home Assistant",
-            "max_tokens": "Nombre maximal de jetons de réponse",
             "model": "Modèle",
             "name": "Nom",
             "prompt": "Instructions",
-            "reasoning_effort": "Raisonnement",
-            "safe_prompt": "Activer le message de sécurité Mistral",
-            "temperature": "Température",
             "web_search": "Recherche web"
           },
           "data_description": {
             "llm_hass_api": "Sélectionnez les API d'outils Home Assistant que le modèle peut utiliser. Laissez vide pour discuter uniquement.",
-            "max_tokens": "Nombre maximal de jetons que Mistral peut générer. L'entrée et la sortie doivent tenir ensemble dans la fenêtre de contexte du modèle.",
             "model": "Sélectionnez un modèle proposé pour votre compte, ou saisissez l'identifiant d'un modèle personnalisé ou affiné.",
             "name": "Nom affiché pour cet agent de conversation dans Home Assistant.",
             "prompt": "Instructions données au modèle. Les modèles de texte Home Assistant sont pris en charge.",
-            "reasoning_effort": "Automatique utilise le réglage du fournisseur. Les modèles au raisonnement fixe appliquent leur seul comportement possible à l’enregistrement.",
-            "safe_prompt": "Demander à Mistral d'ajouter son message de sécurité avant la conversation.",
-            "temperature": "Une valeur faible donne des réponses plus prévisibles ; une valeur élevée les rend plus variées.",
-            "web_search": "Autoriser Mistral à effectuer des recherches sur le web via l’API Conversations (Global uniquement, indisponible en UE/US). Facturé en plus des jetons (30 $ / 1 000 recherches en Standard, 50 $ / 1 000 en Premium). Désactivez le message de sécurité Mistral pour l’activer."
+            "web_search": "Autoriser Mistral à effectuer des recherches sur le web via l’API Conversations (Global uniquement, indisponible en UE/US). Facturé en plus des jetons (30 $ / 1 000 recherches en Standard, 50 $ / 1 000 en Premium). Désactivez le message de sécurité Mistral dans les options avancées pour l’activer."
           },
           "description": "Configurez le modèle Mistral et les outils Home Assistant qu'il peut utiliser.",
+          "sections": {
+            "advanced": {
+              "name": "Options avancées",
+              "data": {
+                "max_tokens": "Nombre maximal de jetons de réponse",
+                "reasoning_effort": "Raisonnement",
+                "safe_prompt": "Activer le message de sécurité Mistral",
+                "temperature": "Température"
+              },
+              "data_description": {
+                "max_tokens": "Nombre maximal de jetons que Mistral peut générer. L'entrée et la sortie doivent tenir ensemble dans la fenêtre de contexte du modèle.",
+                "reasoning_effort": "Automatique utilise le réglage du fournisseur. Les modèles au raisonnement fixe appliquent leur seul comportement possible à l’enregistrement.",
+                "safe_prompt": "Demander à Mistral d'ajouter son message de sécurité avant la conversation.",
+                "temperature": "Une valeur faible donne des réponses plus prévisibles. Une valeur élevée les rend plus variées."
+              }
+            }
+          },
           "title": "Agent de conversation Mistral"
         }
       }
@@ -179,23 +199,39 @@
         "init": {
           "data": {
             "model": "Modèle de transcription",
-            "name": "Nom",
-            "transcription_mode": "Mode de transcription",
-            "transcription_language": "Langue de transcription"
+            "name": "Nom"
           },
           "data_description": {
-            "model": "Choisissez un modèle Voxtral ou saisissez un identifiant personnalisé. Les nouvelles entités utilisent Realtime 3.",
-            "name": "Nom affiché pour cette entité de reconnaissance vocale dans Home Assistant.",
-            "transcription_mode": "Automatique utilise les capacités connues du modèle ; les modèles inconnus utilisent Batch. Choisissez Batch ou Realtime pour un modèle personnalisé.",
-            "transcription_language": "Suivez la langue du pipeline Assist, détectez-la automatiquement ou choisissez une langue fixe. Par défaut pour le mode de transcription conserve le comportement existant : langue du pipeline en Batch, détection automatique en Realtime."
+            "model": "Choisissez un modèle Voxtral ou saisissez un identifiant personnalisé. Les nouvelles entités utilisent Realtime 3.1.",
+            "name": "Nom affiché pour cette entité de reconnaissance vocale dans Home Assistant."
           },
           "description": "Configurez la transcription Mistral pour Assist. L'audio vocal est envoyé à Mistral AI, pendant la parole avec Realtime. Assist reçoit la transcription finale à la fin de la phrase.",
+          "sections": {
+            "advanced": {
+              "name": "Options avancées",
+              "data": {
+                "assist_vocabulary": "Utiliser les noms et alias Assist",
+                "custom_vocabulary": "Expressions personnalisées",
+                "transcription_language": "Langue de transcription",
+                "transcription_mode": "Mode de transcription"
+              },
+              "data_description": {
+                "assist_vocabulary": "Envoie à Mistral, lors de chaque transcription compatible, les noms et alias des entités exposées à Assist, y compris celles exposées automatiquement. Comme Home Assistant n'identifie ni la personne ni la pièce pendant la transcription, ce réglage s'applique à toutes les requêtes de cette entité. Si la place est limitée, les expressions saisies passent en premier, suivies du nom principal de chaque entité, puis des alias supplémentaires.",
+                "custom_vocabulary": "Saisissez un mot ou une expression par ligne pour aider Mistral à reconnaître des noms ou termes précis. Envoyé à Mistral lors de chaque transcription compatible. Les expressions saisies sont prioritaires sur les noms et alias Assist.",
+                "transcription_language": "Suivez la langue du pipeline Assist, détectez-la automatiquement ou choisissez une langue fixe. Le réglage par défaut conserve le comportement existant selon le mode : langue du pipeline en Batch, détection automatique en Realtime.",
+                "transcription_mode": "Automatique utilise les capacités connues du modèle, tandis que les modèles inconnus utilisent Batch. Choisissez Batch ou Realtime pour un modèle personnalisé."
+              }
+            }
+          },
           "title": "Reconnaissance vocale Mistral"
         }
       },
       "error": {
         "model_no_transcription": "Le modèle sélectionné ne prend pas en charge ce mode de transcription.",
-        "invalid_transcription_language": "Choisissez une langue de transcription prise en charge."
+        "invalid_transcription_language": "Choisissez une langue de transcription prise en charge.",
+        "vocabulary_phrase_too_long": "Chaque expression personnalisée peut faire au maximum {maximum_bytes} octets en UTF-8.",
+        "vocabulary_too_large": "L'ensemble des expressions personnalisées peut faire au maximum {maximum_bytes} octets en UTF-8.",
+        "vocabulary_too_many_phrases": "Les expressions personnalisées peuvent contenir au maximum {maximum} expressions uniques."
       }
     },
     "tts": {
@@ -208,6 +244,7 @@
       "error": {
         "target_loudness_invalid": "Choisissez une cible entière entre -24 et -12 LUFS.",
         "model_no_speech": "Le modèle sélectionné ne prend pas en charge la synthèse vocale.",
+        "tts_option_invalid": "Choisissez un mode de synthèse pris en charge.",
         "tts_realtime_normalization": "Désactivez la normalisation audio pour utiliser le mode Temps réel. La normalisation en deux passes nécessite le message audio complet.",
         "model_no_synthesis_mode": "Le modèle sélectionné ne prend pas en charge ce mode de synthèse."
       },
@@ -220,20 +257,29 @@
           "data": {
             "model": "Modèle vocal",
             "name": "Nom",
-            "normalize_audio": "Normaliser le volume de la voix",
-            "target_loudness": "Volume cible (LUFS)",
-            "voice_id": "Voix",
-            "synthesis_mode": "Mode de synthèse"
+            "voice_id": "Voix"
           },
           "data_description": {
             "model": "Identifiant du modèle de synthèse vocale Mistral.",
             "name": "Nom affiché pour cette entité de synthèse vocale dans Home Assistant.",
-            "normalize_audio": "Utilise FFmpeg localement pour uniformiser le volume de la voix générée. Cette option est activée par défaut pour les nouvelles entités ; les entités existantes conservent leur comportement jusqu'à son activation.",
-            "target_loudness": "Cible entière entre -24 et -12 LUFS (-16 par défaut). L'amplification est limitée à 20 dB ; les extraits courts ou non mesurables ne sont pas amplifiés.",
-            "voice_id": "Sélectionnez une voix Mistral prédéfinie ou personnalisée enregistrée, ou saisissez son identifiant. N'utilisez une voix clonée qu'avec le consentement de la personne concernée.",
-            "synthesis_mode": "Standard attend la synthèse complète et permet la normalisation. Temps réel transmet progressivement le texte et l’audio par WebSocket ; désactivez la normalisation. La compatibilité du modèle et de la voix reste nécessaire."
+            "voice_id": "Sélectionnez une voix Mistral prédéfinie ou personnalisée enregistrée, ou saisissez son identifiant. N'utilisez une voix clonée qu'avec le consentement de la personne concernée."
           },
           "description": "Configurez la génération vocale de Mistral. Le texte envoyé à cette entité est traité par Mistral AI avec la voix enregistrée sélectionnée.",
+          "sections": {
+            "advanced": {
+              "name": "Options avancées",
+              "data": {
+                "normalize_audio": "Normaliser le volume de la voix",
+                "synthesis_mode": "Mode de synthèse",
+                "target_loudness": "Volume cible (LUFS)"
+              },
+              "data_description": {
+                "normalize_audio": "Utilise FFmpeg localement pour uniformiser le volume de la voix générée. Cette option est activée par défaut pour les nouvelles entités, et les entités existantes conservent leur comportement jusqu'à son activation.",
+                "synthesis_mode": "Standard attend la synthèse complète et permet la normalisation. Temps réel transmet progressivement le texte et l’audio par WebSocket, et nécessite de désactiver la normalisation. La compatibilité du modèle et de la voix reste nécessaire.",
+                "target_loudness": "Cible entière entre -24 et -12 LUFS (-16 par défaut). L'amplification est limitée à 20 dB, et les extraits courts ou non mesurables ne sont pas amplifiés."
+              }
+            }
+          },
           "title": "Synthèse vocale Mistral"
         }
       }
@@ -318,7 +364,7 @@
       "message": "Le nombre maximal de jetons de réponse pour {model} ne peut pas dépasser sa fenêtre de contexte de {maximum} jetons."
     },
     "max_tool_iterations": {
-      "message": "Mistral AI demandait encore des outils après {maximum} cycles ; le traitement a donc été arrêté."
+      "message": "Mistral AI demandait encore des outils après {maximum} cycles, le traitement a donc été arrêté."
     },
     "model_no_documents": {
       "message": "Le modèle {model} n'indique pas prendre en charge les documents PDF."
@@ -451,6 +497,10 @@
         }
       },
       "title": "Mistral annonce la dépréciation du modèle d’image {model} pour {subentry_name}"
+    },
+    "stt_vocabulary_paused": {
+      "description": "Le vocabulaire est activé pour **{subentry_name}**, mais **{model}** ne confirme pas cette capacité pour le mode de transcription actif. La transcription continue sans indices de vocabulaire, vos réglages restent enregistrés et la fonction reprendra dès qu'un modèle compatible sera sélectionné ou que le fournisseur confirmera cette capacité.",
+      "title": "Le vocabulaire de reconnaissance vocale est en pause pour {subentry_name}"
     }
   },
   "selector": {

@@ -62,6 +62,8 @@ CONF_TEMPERATURE: Final = "temperature"
 CONF_VOICE_ID: Final = "voice_id"
 CONF_TRANSCRIPTION_LANGUAGE: Final = "transcription_language"
 CONF_TRANSCRIPTION_MODE: Final = "transcription_mode"
+CONF_CUSTOM_VOCABULARY: Final = "custom_vocabulary"
+CONF_ASSIST_VOCABULARY: Final = "assist_vocabulary"
 CONF_SYNTHESIS_MODE: Final = "synthesis_mode"
 CONF_NORMALIZE_AUDIO: Final = "normalize_audio"
 CONF_TARGET_LOUDNESS: Final = "target_loudness"
@@ -159,11 +161,15 @@ DEFAULT_STT_OPTIONS = {
     CONF_MODEL: DEFAULT_STT_MODEL,
     CONF_TRANSCRIPTION_MODE: "auto",
     CONF_TRANSCRIPTION_LANGUAGE: "legacy",
+    CONF_CUSTOM_VOCABULARY: "",
+    CONF_ASSIST_VOCABULARY: False,
 }
 DEFAULT_NEW_STT_OPTIONS = {
     CONF_MODEL: REALTIME_STT_MODEL,
     CONF_TRANSCRIPTION_MODE: "auto",
     CONF_TRANSCRIPTION_LANGUAGE: "pipeline",
+    CONF_CUSTOM_VOCABULARY: "",
+    CONF_ASSIST_VOCABULARY: False,
 }
 
 DEFAULT_TTS_OPTIONS = {
@@ -200,6 +206,9 @@ IMAGE_CLEANUP_TIMEOUT: Final = 10
 IMAGE_MAX_TOKENS: Final = 2048
 MAX_ATTACHMENTS: Final = 10
 MAX_STT_AUDIO_BYTES: Final = 25 * 1024 * 1024
+MAX_STT_VOCABULARY_PHRASES: Final = 256
+MAX_STT_VOCABULARY_PHRASE_BYTES: Final = 256
+MAX_STT_VOCABULARY_TOTAL_BYTES: Final = 8 * 1024
 MAX_TTS_AUDIO_BYTES: Final = 25 * 1024 * 1024
 MAX_TTS_TEXT_LENGTH: Final = 5000
 MAX_TOOLS: Final = 128
@@ -241,6 +250,8 @@ class MistralModel:
     completion_chat: bool = True
     audio_transcription: bool = False
     audio_transcription_realtime: bool = False
+    audio_transcription_modes: tuple[str, ...] | None = None
+    audio_transcription_context_bias: bool | None = None
     audio_speech: bool = False
     audio_speech_modes: tuple[str, ...] | None = None
     audio_speech_formats: tuple[str, ...] | None = None

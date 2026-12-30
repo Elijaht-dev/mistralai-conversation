@@ -51,6 +51,7 @@ from mistralai.client.models import (
 )
 from mistralai.client.models.conversationevents import ConversationEventsData
 
+from custom_components.mistral_conversation.config_flow import SECTION_ADVANCED
 from custom_components.mistral_conversation.const import (
     CONF_MAX_TOKENS,
     CONF_REASONING_EFFORT,
@@ -674,10 +675,12 @@ async def test_regional_account_falls_back_to_standard_chat_and_hides_option(
         {
             CONF_NAME: "EU agent",
             CONF_MODEL: "mistral-5-nano",
-            CONF_MAX_TOKENS: 1024,
-            CONF_TEMPERATURE: 1.0,
-            CONF_REASONING_EFFORT: "low",
-            CONF_SAFE_PROMPT: False,
+            SECTION_ADVANCED: {
+                CONF_MAX_TOKENS: 1024,
+                CONF_TEMPERATURE: 1.0,
+                CONF_REASONING_EFFORT: "low",
+                CONF_SAFE_PROMPT: False,
+            },
         },
     )
     assert saved["type"] is FlowResultType.ABORT
@@ -719,14 +722,17 @@ async def test_config_flow_validates_web_search_and_exposes_pricing(
             CONF_NAME: "Search agent",
             CONF_MODEL: "mistral-5-nano",
             CONF_LLM_HASS_API: [],
-            CONF_MAX_TOKENS: 2048,
-            CONF_TEMPERATURE: 1.0,
-            CONF_REASONING_EFFORT: "low",
-            CONF_SAFE_PROMPT: True,
             CONF_WEB_SEARCH: WEB_SEARCH_STANDARD,
+            SECTION_ADVANCED: {
+                CONF_MAX_TOKENS: 2048,
+                CONF_TEMPERATURE: 1.0,
+                CONF_REASONING_EFFORT: "low",
+                CONF_SAFE_PROMPT: True,
+            },
         },
     )
-    assert bad_safe["errors"] == {CONF_SAFE_PROMPT: "web_search_safe_prompt"}
+    assert bad_safe["errors"] == {SECTION_ADVANCED: "web_search_safe_prompt"}
+    assert not bad_safe["data_schema"].schema[SECTION_ADVANCED].options["collapsed"]
 
     bad_model = await hass.config_entries.subentries.async_configure(
         flow["flow_id"],
@@ -734,11 +740,13 @@ async def test_config_flow_validates_web_search_and_exposes_pricing(
             CONF_NAME: "Search agent",
             CONF_MODEL: "ministral-8b-2512",
             CONF_LLM_HASS_API: [],
-            CONF_MAX_TOKENS: 2048,
-            CONF_TEMPERATURE: 0.2,
-            CONF_REASONING_EFFORT: "none",
-            CONF_SAFE_PROMPT: False,
             CONF_WEB_SEARCH: WEB_SEARCH_STANDARD,
+            SECTION_ADVANCED: {
+                CONF_MAX_TOKENS: 2048,
+                CONF_TEMPERATURE: 0.2,
+                CONF_REASONING_EFFORT: "none",
+                CONF_SAFE_PROMPT: False,
+            },
         },
     )
     assert bad_model["errors"] == {CONF_MODEL: "model_no_web_search"}
@@ -749,11 +757,13 @@ async def test_config_flow_validates_web_search_and_exposes_pricing(
             CONF_NAME: "Search agent",
             CONF_MODEL: "mistral-5-nano",
             CONF_LLM_HASS_API: [],
-            CONF_MAX_TOKENS: 2048,
-            CONF_TEMPERATURE: 1.0,
-            CONF_REASONING_EFFORT: "low",
-            CONF_SAFE_PROMPT: False,
             CONF_WEB_SEARCH: WEB_SEARCH_PREMIUM,
+            SECTION_ADVANCED: {
+                CONF_MAX_TOKENS: 2048,
+                CONF_TEMPERATURE: 1.0,
+                CONF_REASONING_EFFORT: "low",
+                CONF_SAFE_PROMPT: False,
+            },
         },
     )
     assert created["type"] is FlowResultType.CREATE_ENTRY
@@ -1808,10 +1818,12 @@ async def test_regional_round_trip_global_eu_global(
         {
             CONF_NAME: "Round-trip agent",
             CONF_MODEL: "ministral-8b-2512",
-            CONF_MAX_TOKENS: 1024,
-            CONF_TEMPERATURE: 0.2,
-            CONF_REASONING_EFFORT: "none",
-            CONF_SAFE_PROMPT: True,
+            SECTION_ADVANCED: {
+                CONF_MAX_TOKENS: 1024,
+                CONF_TEMPERATURE: 0.2,
+                CONF_REASONING_EFFORT: "none",
+                CONF_SAFE_PROMPT: True,
+            },
         },
     )
     assert saved["type"] is FlowResultType.ABORT

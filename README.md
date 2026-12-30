@@ -60,8 +60,12 @@ notes for checks that still need independent testing.
 5. Add a TTS entity and explicitly select a preset or saved voice.
 6. Select the desired entities in **Settings → Voice assistants**.
 
-Each entity has its own settings. Upgrades preserve existing model selections,
-voices, audio options and pipelines.
+Each entity has its own settings. Less common controls live under a collapsed
+**Advanced options** section on all four entity forms so everyday setup stays
+simple. Existing configurations and defaults are preserved when saving with
+**Advanced options** collapsed, and the section reopens automatically if a
+hidden setting causes a validation error. Upgrades preserve existing model
+selections, voices, audio options and pipelines.
 
 ### API key and processing region
 
@@ -138,15 +142,15 @@ and Conversation model can stay on `mistral-small-latest`.
 
 ### Conversation
 
-| Option | Purpose |
-| --- | --- |
-| Instructions | Templated system instructions |
-| Home Assistant APIs | Tools exposed to the model; clear for chat-only use |
-| Maximum response tokens | Output limit |
-| Temperature | Variation control from 0 to 1 |
-| Reasoning | Automatic, Disabled, a supported effort level, or a fixed model state |
-| Mistral safety prompt | Enable Mistral's provider-side safety prompt |
-| Web search | Disabled by default; allow Mistral web search on Global (Standard or Premium) |
+| Option | Location | Purpose |
+| --- | --- | --- |
+| Instructions | Main form | Templated system instructions |
+| Home Assistant APIs | Main form | Tools exposed to the model; clear for chat-only use |
+| Web search | Main form | Disabled by default; allow Mistral web search on Global (Standard or Premium) |
+| Maximum response tokens | Advanced options | Output limit |
+| Temperature | Advanced options | Variation control from 0 to 1 |
+| Reasoning | Advanced options | Automatic, Disabled, a supported effort level, or a fixed model state |
+| Mistral safety prompt | Advanced options | Enable Mistral's provider-side safety prompt |
 
 The built-in Assist API is enabled by default. Home Assistant controls which
 entities are exposed and validates tool execution.
@@ -207,8 +211,10 @@ and inactive while preserving your saved choice if you switch back to Global.
 
 ### AI Task
 
-AI Task supports plain text and structured data using native JSON-schema
-output. Compatible models also accept image and PDF attachments.
+AI Task shows the name, data model and (on Global) image-tool model up front,
+with response tokens, temperature, reasoning and Mistral safety prompt under
+**Advanced options**. It supports plain text and structured data using native
+JSON-schema output. Compatible models also accept image and PDF attachments.
 For visual details such as color, send the original image directly. Nano and
 Flash read text in a test PDF but missed the color of an embedded image.
 
@@ -280,7 +286,9 @@ tool. File IDs take priority when both are present.
 
 ### Speech-to-text
 
-STT accepts mono, 16-bit, 16 kHz PCM from Assist.
+STT accepts mono, 16-bit, 16 kHz PCM from Assist. The main form shows the name
+and transcription model; transcription mode, language and optional vocabulary
+live under **Advanced options**.
 
 | Transcription mode | Behavior |
 | --- | --- |
@@ -291,15 +299,45 @@ STT accepts mono, 16-bit, 16 kHz PCM from Assist.
 Mini and Small Transcribe 3.0 and 3.1 use the file transcription endpoint.
 This Batch mode processes one Assist recording per request.
 
-Each STT entity has a **Transcription language** setting for both modes. New
-entities **Follow Assist pipeline** by default. Choose **Automatic detection**
-to let Voxtral detect the spoken language, or select a fixed language to override
-the pipeline language. Assist accepts both short codes and regional tags for
-supported languages. For example, `de` and `de-DE` both send `de` to Voxtral.
+Each STT entity has a **Transcription language** setting for both modes under
+**Advanced options**. New entities **Follow Assist pipeline** by default. Choose
+**Automatic detection** to let Voxtral detect the spoken language, or select a
+fixed language to override the pipeline language. Assist accepts both short
+codes and regional tags for supported languages. For example, `de` and `de-DE`
+both send `de` to Voxtral.
 
 Existing entities keep **Default for transcription mode**: pipeline language in
 Batch and automatic detection in Realtime. This choice remains available until
 you select another language setting.
+
+#### Optional vocabulary hints
+
+Each STT entity offers two independent, opt-in vocabulary sources under
+**Advanced options** (both disabled by default):
+
+- **Custom phrases**: enter one word or multiword phrase per line to help
+  Mistral recognize specific names or terms. Typed phrases are validated when
+  saved (up to 256 unique phrases, 256 UTF-8 bytes per phrase and 8 KiB total).
+- **Use Assist names and aliases**: automatically include names and aliases of
+  entities exposed to Assist, including automatically exposed entities, read
+  freshly before each supported request. Disabled entities, unexposed entities,
+  cleared alias lists, raw IDs and state values are excluded. Because Home
+  Assistant does not identify the speaker or room during transcription, this
+  option applies to every request using that STT entity.
+
+When both sources are enabled, duplicates are removed and local limits keep
+custom phrases first, followed by one preferred name per eligible entity, then
+additional aliases in a stable order. Both Batch and Realtime send vocabulary
+hints (Realtime in the pre-audio session update) only when model discovery
+confirms `context_bias` support for the active model, mode and account region.
+If support is absent or unconfirmed (including custom models), transcription
+continues without hints, saved vocabulary settings are kept, Assist lookups are
+skipped, and Home Assistant shows one warning per affected entity until support
+is confirmed or both sources are turned off. Live model discovery on Global, EU
+and US reports `context_bias: true` on Voxtral 3 and 3.1 Batch and Realtime
+models (and `false` on Realtime `2602` aliases), and synthetic Batch tests
+confirmed recognition on Global, EU and US. Live Realtime `context_bias`
+WebSocket verification has not yet been recorded.
 
 Assist determines when speech ends. Realtime sends audio in 100 ms blocks
 and sends any remaining audio at the end of the command. Assist can start
@@ -318,9 +356,10 @@ capability restrictions.
 ### Text-to-speech
 
 TTS supports MP3, Opus, FLAC, WAV and raw PCM. Select a preset or saved custom
-voice, or enter its ID.
+voice, or enter its ID. Synthesis mode, speech loudness normalization and target
+loudness live under **Advanced options**.
 
-Each TTS entity has an explicit **Synthesis mode**:
+Each TTS entity has an explicit **Synthesis mode** under **Advanced options**:
 
 | Mode | Behavior |
 | --- | --- |
@@ -377,9 +416,14 @@ Standard mode. Dynamic normalization during Realtime playback is not included.
 ## Data and control
 
 Prompts, relevant history, exposed tool schemas/results, evaluation state and
-questions, attachments, recordings, and text for speech generation are sent to
-Mistral AI. API use may incur charges.
-Home Assistant stores API keys and redacts them from integration diagnostics.
+questions, attachments, recordings, optional STT vocabulary hints (custom
+phrases and, when enabled, exposed Assist names/aliases), and text for speech
+generation are sent to Mistral AI. API use may incur charges.
+Home Assistant stores API keys and redacts keys, prompts, voice IDs and custom
+STT phrases from integration diagnostics. Generated Assist vocabulary stays in
+memory for one request and is never persisted, echoed in errors or written to
+integration-owned logs (keep third-party SDK and WebSocket debug loggers
+disabled in normal operation).
 Request traces exclude prompts, attachments, recordings, transcripts and audio.
 
 Home Assistant can retain generated images and cached speech. The integration
@@ -399,6 +443,7 @@ See [SECURITY.md](SECURITY.md) for deployment and vulnerability-reporting guidan
 | PNG, JPEG, GIF, WebP and PDF attachments | 10 files, 20 MiB per file |
 | Generated image | 20 MiB |
 | STT input / TTS output | 25 MiB per request |
+| STT vocabulary hints | 256 unique phrases, 256 UTF-8 bytes per phrase, 8 KiB total (local safeguard) |
 | TTS text | 5,000 characters |
 
 ## Troubleshooting

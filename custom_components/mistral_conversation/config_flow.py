@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any, cast, override
+from collections.abc import Mapping
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any, Final, cast, override
 
 import httpx2
 from homeassistant.config_entries import (
@@ -49,6 +51,8 @@ from mistralai.client.errors import MistralError, NoResponseError
 from .api import async_get_voices, async_validate_api_key
 from .const import (
     API_REGIONS,
+    CONF_ASSIST_VOCABULARY,
+    CONF_CUSTOM_VOCABULARY,
     CONF_IMAGE_MODEL,
     CONF_MAX_TOKENS,
     CONF_NORMALIZE_AUDIO,
@@ -107,6 +111,7 @@ from .model_catalog import (
 )
 from .reasoning import fixed_reasoning_setting, is_mistral_5, reasoning_options
 from .transcription import TRANSCRIPTION_LANGUAGES
+from .vocabulary import VocabularyValidationError, validate_custom_vocabulary
 
 if TYPE_CHECKING:
     import probatio as vol
@@ -117,6 +122,123 @@ else:
 _LOGGER = logging.getLogger(__name__)
 SECTION_ADVANCED = "advanced"
 _API_KEY_SELECTOR = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
+_CHAT_ADVANCED_FIELDS: Final = (
+    CONF_MAX_TOKENS,
+    CONF_TEMPERATURE,
+    CONF_REASONING_EFFORT,
+    CONF_SAFE_PROMPT,
+)
+_STT_ADVANCED_FIELDS: Final = (
+    CONF_TRANSCRIPTION_MODE,
+    CONF_TRANSCRIPTION_LANGUAGE,
+    CONF_CUSTOM_VOCABULARY,
+    CONF_ASSIST_VOCABULARY,
+)
+_TTS_ADVANCED_FIELDS: Final = (
+    CONF_SYNTHESIS_MODE,
+    CONF_NORMALIZE_AUDIO,
+    CONF_TARGET_LOUDNESS,
+)
+
+
+def _merge_section_input(
+    user_input: dict[str, Any],
+    existing: Mapping[str, Any],
+    advanced_fields: tuple[str, ...],
+    *,
+    optional_advanced_defaults: Mapping[str, Any] = MappingProxyType({}),
+) -> dict[str, Any]:
+    """Flatten top-level and Advanced inputs while preserving omitted sections."""
+    flattened: dict[str, Any] = {
+        key: value for key, value in user_input.items() if key != SECTION_ADVANCED
+    }
+    raw_advanced = user_input.get(SECTION_ADVANCED)
+    if isinstance(raw_advanced, Mapping):
+        for field in advanced_fields:
+            if field in raw_advanced:
+                flattened[field] = raw_advanced[field]
+            elif field in optional_advanced_defaults:
+                flattened[field] = optional_advanced_defaults[field]
+            elif field in existing:
+                flattened[field] = existing[field]
+    else:
+        for field in advanced_fields:
+            if field in existing:
+                flattened[field] = existing[field]
+            elif field in optional_advanced_defaults:
+                flattened[field] = optional_advanced_defaults[field]
+    return flattened
+
+
+def _nested_suggested(
+    suggested: Mapping[str, Any],
+    advanced_fields: tuple[str, ...],
+) -> dict[str, Any]:
+    """Map flat stored entity options into top-level and Advanced suggestions."""
+    advanced_set = set(advanced_fields)
+    nested: dict[str, Any] = {
+        key: value for key, value in suggested.items() if key not in advanced_set
+    }
+    nested[SECTION_ADVANCED] = {
+        key: suggested[key] for key in advanced_fields if key in suggested
+    }
+    return nested
+
+
+def _fold_chat_errors(
+    field_errors: dict[str, str],
+    *,
+    has_web_search_field: bool = False,
+) -> tuple[dict[str, str], bool]:
+    """Surface all Advanced validation errors visibly and reopen Advanced."""
+    form_errors: dict[str, str] = {}
+    advanced_errors: dict[str, str] = {}
+    for field, error_key in field_errors.items():
+        if field in _CHAT_ADVANCED_FIELDS:
+            advanced_errors[field] = error_key
+        else:
+            form_errors[field] = error_key
+
+    if not advanced_errors:
+        return form_errors, False
+
+    remaining = advanced_errors.copy()
+    # When safe_prompt conflicts with Web search alongside other Advanced
+    # errors, show it on the visible Web search selector so nothing is dropped.
+    if (
+        len(remaining) > 1
+        and CONF_SAFE_PROMPT in remaining
+        and has_web_search_field
+        and CONF_WEB_SEARCH not in form_errors
+    ):
+        form_errors[CONF_WEB_SEARCH] = remaining.pop(CONF_SAFE_PROMPT)
+
+    if CONF_TEMPERATURE in remaining and CONF_REASONING_EFFORT in remaining:
+        form_errors[SECTION_ADVANCED] = "model_temperature_and_reasoning"
+        remaining.pop(CONF_TEMPERATURE)
+        remaining.pop(CONF_REASONING_EFFORT)
+    else:
+        for field in (
+            CONF_SAFE_PROMPT,
+            CONF_TEMPERATURE,
+            CONF_REASONING_EFFORT,
+            CONF_MAX_TOKENS,
+        ):
+            if field in remaining:
+                form_errors[SECTION_ADVANCED] = remaining.pop(field)
+                break
+
+    for field in (
+        CONF_MAX_TOKENS,
+        CONF_SAFE_PROMPT,
+        CONF_TEMPERATURE,
+        CONF_REASONING_EFFORT,
+    ):
+        if field in remaining:
+            form_errors.setdefault("base", remaining.pop(field))
+            break
+
+    return form_errors, True
 
 
 def _account_schema(region: str, *, reconfigure: bool = False) -> vol.Schema:
@@ -125,7 +247,7 @@ def _account_schema(region: str, *, reconfigure: bool = False) -> vol.Schema:
     return vol.Schema(
         {
             key: _API_KEY_SELECTOR,
-            vol.Required(SECTION_ADVANCED, default=dict): section(
+            vol.Optional(SECTION_ADVANCED): section(
                 vol.Schema(
                     {
                         vol.Required(CONF_REGION, default=region): SelectSelector(
@@ -240,7 +362,7 @@ class MistralConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Mistral AI Conversation."""
 
     VERSION = 1
-    MINOR_VERSION = 9
+    MINOR_VERSION = 10
 
     @classmethod
     @callback
@@ -285,7 +407,7 @@ class MistralConfigFlow(ConfigFlow, domain=DOMAIN):
 
         if user_input is not None:
             api_key = user_input[CONF_API_KEY]
-            region = user_input[SECTION_ADVANCED][CONF_REGION]
+            region = user_input.get(SECTION_ADVANCED, {}).get(CONF_REGION, region)
             errors = await self._async_validate_key(api_key, region)
             if not errors:
                 return self.async_create_entry(
@@ -355,7 +477,7 @@ class MistralConfigFlow(ConfigFlow, domain=DOMAIN):
                 api_key = user_input[CONF_API_KEY]
             else:
                 api_key = user_input.get(CONF_API_KEY) or entry.data[CONF_API_KEY]
-                region = user_input[SECTION_ADVANCED][CONF_REGION]
+                region = user_input.get(SECTION_ADVANCED, {}).get(CONF_REGION, region)
             errors = await self._async_validate_key(api_key, region)
             if not errors:
                 # The update listener reloads a loaded entry when its data changes.
@@ -424,68 +546,32 @@ class ConversationSubentryFlowHandler(ConfigSubentryFlow):
             data[CONF_IMAGE_MODEL] = self.options[CONF_IMAGE_MODEL]
         return name, data
 
-    async def async_step_init(
-        self, user_input: dict[str, Any] | None = None
-    ) -> SubentryFlowResult:
-        """Configure a conversation or AI Task entity."""
-        entry = self._get_entry()
-        if entry.state is not ConfigEntryState.LOADED:
-            return self.async_abort(reason="entry_not_loaded")
+    def _preserved_hidden(self, coordinator: MistralCoordinator) -> dict[str, Any]:
+        """Keep settings hidden by regional restrictions across edits."""
+        if (
+            self._subentry_type == SUBENTRY_TYPE_CONVERSATION
+            and not coordinator.supports_web_search
+            and CONF_WEB_SEARCH in self.options
+        ):
+            return {CONF_WEB_SEARCH: self.options[CONF_WEB_SEARCH]}
+        if (
+            self._subentry_type == SUBENTRY_TYPE_AI_TASK
+            and not coordinator.supports_image_generation
+            and CONF_IMAGE_MODEL in self.options
+        ):
+            return {CONF_IMAGE_MODEL: self.options[CONF_IMAGE_MODEL]}
+        return {}
 
-        config_entry = cast(MistralConfigEntry, entry)
-        coordinator = config_entry.runtime_data
-        errors: dict[str, str] = {}
-        description_placeholders: dict[str, str] = {}
-        suggested = self.options
-
-        if user_input is not None:
-            suggested = self.options | user_input
-            model_id = user_input[CONF_MODEL]
-            model, known = coordinator.get_model_info(model_id)
-            # A fixed model ignores an inapplicable dropdown choice. Apply its
-            # only behavior on this submission; show the fixed label on reopen.
-            if (
-                fixed_setting := fixed_reasoning_setting(model, known)
-            ) and user_input.get(CONF_REASONING_EFFORT) not in reasoning_options(
-                model, known
-            ):
-                user_input = {**user_input, CONF_REASONING_EFFORT: fixed_setting[1]}
-                suggested = self.options | user_input
-            errors = validate_model_options(
-                model,
-                known,
-                user_input,
-                supports_web_search=(
-                    self._subentry_type == SUBENTRY_TYPE_CONVERSATION
-                    and coordinator.supports_web_search
-                ),
-            )
-            errors.update(
-                _validate_image_model(coordinator, self._subentry_type, user_input)
-            )
-            if model.max_context_length is not None:
-                description_placeholders["max_context_length"] = str(
-                    model.max_context_length
-                )
-
-            if not errors:
-                name, data = self._subentry_data(user_input, coordinator)
-
-                if self._is_new:
-                    return self.async_create_entry(title=name, data=data)
-
-                return self.async_update_and_abort(
-                    entry,
-                    self._get_reconfigure_subentry(),
-                    title=name,
-                    data=data,
-                )
-
-            self.options = suggested
-
+    def _build_schema(
+        self,
+        coordinator: MistralCoordinator,
+        suggested: dict[str, Any],
+        *,
+        expand_advanced: bool,
+    ) -> tuple[vol.Schema, dict[str, Any]]:
+        """Build the Conversation or AI Task form with collapsed Advanced options."""
         configured_model = suggested.get(CONF_MODEL, DEFAULT_MODEL)
         model_options = _model_options("chat", configured_model)
-
         default_name = (
             DEFAULT_AI_TASK_NAME
             if self._subentry_type == SUBENTRY_TYPE_AI_TASK
@@ -496,7 +582,6 @@ class ConversationSubentryFlowHandler(ConfigSubentryFlow):
             if self._is_new
             else suggested.get(CONF_NAME, self._get_reconfigure_subentry().title)
         )
-
         selected_model, selected_model_known = coordinator.get_model_info(
             configured_model
         )
@@ -507,7 +592,7 @@ class ConversationSubentryFlowHandler(ConfigSubentryFlow):
             reconfigure=not self._is_new,
         )
         # A stale suggestion must not override the fixed value in the form.
-        suggested = {**suggested, CONF_REASONING_EFFORT: reasoning_default}
+        updated_suggested = {**suggested, CONF_REASONING_EFFORT: reasoning_default}
         max_token_limit = MAX_CONFIGURED_TOKENS
         if selected_model_known and selected_model.max_context_length:
             max_token_limit = min(
@@ -534,7 +619,7 @@ class ConversationSubentryFlowHandler(ConfigSubentryFlow):
                 for api in llm.async_get_apis(self.hass)
             ]
             known_api_ids = {api["value"] for api in hass_apis}
-            selected_apis = suggested.get(CONF_LLM_HASS_API, [])
+            selected_apis = updated_suggested.get(CONF_LLM_HASS_API, [])
             if isinstance(selected_apis, str):
                 selected_apis = [selected_apis]
             selected_apis = [
@@ -555,7 +640,7 @@ class ConversationSubentryFlowHandler(ConfigSubentryFlow):
                 schema_fields[
                     vol.Required(
                         CONF_WEB_SEARCH,
-                        default=suggested.get(CONF_WEB_SEARCH, WEB_SEARCH_OFF),
+                        default=updated_suggested.get(CONF_WEB_SEARCH, WEB_SEARCH_OFF),
                     )
                 ] = SelectSelector(
                     SelectSelectorConfig(
@@ -566,15 +651,16 @@ class ConversationSubentryFlowHandler(ConfigSubentryFlow):
                     )
                 )
         elif coordinator.supports_image_generation:
-            image_selector, image_default = _image_model_selector(suggested)
+            image_selector, image_default = _image_model_selector(updated_suggested)
             schema_fields[vol.Required(CONF_IMAGE_MODEL, default=image_default)] = (
                 image_selector
             )
-        schema_fields.update(
+
+        advanced_schema = vol.Schema(
             {
                 vol.Required(
                     CONF_MAX_TOKENS,
-                    default=suggested.get(CONF_MAX_TOKENS, DEFAULT_MAX_TOKENS),
+                    default=updated_suggested.get(CONF_MAX_TOKENS, DEFAULT_MAX_TOKENS),
                 ): vol.All(
                     NumberSelector(
                         NumberSelectorConfig(
@@ -587,7 +673,9 @@ class ConversationSubentryFlowHandler(ConfigSubentryFlow):
                 ),
                 vol.Required(
                     CONF_TEMPERATURE,
-                    default=suggested.get(CONF_TEMPERATURE, DEFAULT_TEMPERATURE),
+                    default=updated_suggested.get(
+                        CONF_TEMPERATURE, DEFAULT_TEMPERATURE
+                    ),
                 ): NumberSelector(
                     NumberSelectorConfig(
                         min=0,
@@ -602,15 +690,85 @@ class ConversationSubentryFlowHandler(ConfigSubentryFlow):
                 ): reasoning_selector,
                 vol.Required(
                     CONF_SAFE_PROMPT,
-                    default=suggested.get(CONF_SAFE_PROMPT, False),
+                    default=updated_suggested.get(CONF_SAFE_PROMPT, False),
                 ): bool,
             }
         )
-        schema = vol.Schema(schema_fields)
+        schema_fields[vol.Optional(SECTION_ADVANCED)] = section(
+            advanced_schema, {"collapsed": not expand_advanced}
+        )
+        return vol.Schema(schema_fields), updated_suggested
 
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """Configure a conversation or AI Task entity."""
+        entry = self._get_entry()
+        if entry.state is not ConfigEntryState.LOADED:
+            return self.async_abort(reason="entry_not_loaded")
+
+        coordinator = cast(MistralConfigEntry, entry).runtime_data
+        errors: dict[str, str] = {}
+        description_placeholders: dict[str, str] = {}
+        suggested = self.options
+        expand_advanced = False
+
+        if user_input is not None:
+            flat_input = _merge_section_input(
+                user_input, self.options, _CHAT_ADVANCED_FIELDS
+            )
+            model, known = coordinator.get_model_info(flat_input[CONF_MODEL])
+            # A fixed model ignores an inapplicable dropdown choice. Apply its
+            # only behavior on this submission; show the fixed label on reopen.
+            if (
+                fixed_setting := fixed_reasoning_setting(model, known)
+            ) and flat_input.get(CONF_REASONING_EFFORT) not in reasoning_options(
+                model, known
+            ):
+                flat_input = {**flat_input, CONF_REASONING_EFFORT: fixed_setting[1]}
+            suggested = self._preserved_hidden(coordinator) | flat_input
+            has_web_search = (
+                self._subentry_type == SUBENTRY_TYPE_CONVERSATION
+                and coordinator.supports_web_search
+            )
+            field_errors = validate_model_options(
+                model,
+                known,
+                flat_input,
+                supports_web_search=has_web_search,
+            )
+            field_errors.update(
+                _validate_image_model(coordinator, self._subentry_type, flat_input)
+            )
+            errors, expand_advanced = _fold_chat_errors(
+                field_errors, has_web_search_field=has_web_search
+            )
+            if model.max_context_length is not None:
+                description_placeholders["max_context_length"] = str(
+                    model.max_context_length
+                )
+
+            if not errors:
+                name, data = self._subentry_data(flat_input, coordinator)
+                if self._is_new:
+                    return self.async_create_entry(title=name, data=data)
+                return self.async_update_and_abort(
+                    entry,
+                    self._get_reconfigure_subentry(),
+                    title=name,
+                    data=data,
+                )
+
+            self.options = suggested
+
+        schema, suggested = self._build_schema(
+            coordinator, suggested, expand_advanced=expand_advanced
+        )
         return self.async_show_form(
             step_id="init",
-            data_schema=self.add_suggested_values_to_schema(schema, suggested),
+            data_schema=self.add_suggested_values_to_schema(
+                schema, _nested_suggested(suggested, _CHAT_ADVANCED_FIELDS)
+            ),
             errors=errors or None,
             description_placeholders=description_placeholders or None,
             last_step=True,
@@ -651,6 +809,8 @@ class STTSubentryFlowHandler(ConfigSubentryFlow):
 
         suggested = self.options
         errors: dict[str, str] = {}
+        description_placeholders: dict[str, str] = {}
+        expand_advanced = False
         language_options = list(TRANSCRIPTION_LANGUAGES)
         default_language = "pipeline" if self._is_new else "legacy"
         if (
@@ -659,7 +819,13 @@ class STTSubentryFlowHandler(ConfigSubentryFlow):
         ):
             language_options.append("legacy")
         if user_input is not None:
-            data = user_input.copy()
+            flat_input = _merge_section_input(
+                user_input,
+                self.options,
+                _STT_ADVANCED_FIELDS,
+                optional_advanced_defaults={CONF_CUSTOM_VOCABULARY: ""},
+            )
+            data = flat_input.copy()
             name = data.pop(CONF_NAME)
             data.setdefault(
                 CONF_MODEL, REALTIME_STT_MODEL if self._is_new else DEFAULT_STT_MODEL
@@ -669,6 +835,7 @@ class STTSubentryFlowHandler(ConfigSubentryFlow):
                 CONF_TRANSCRIPTION_LANGUAGE,
                 self.options.get(CONF_TRANSCRIPTION_LANGUAGE, default_language),
             )
+            data[CONF_ASSIST_VOCABULARY] = bool(data.get(CONF_ASSIST_VOCABULARY, False))
             model, known = cast(MistralConfigEntry, entry).runtime_data.get_model_info(
                 data[CONF_MODEL]
             )
@@ -678,10 +845,26 @@ class STTSubentryFlowHandler(ConfigSubentryFlow):
                 )
             except ValueError:
                 errors[CONF_MODEL] = "model_no_transcription"
+                if data[CONF_TRANSCRIPTION_MODE] != "auto":
+                    expand_advanced = True
             if data[CONF_TRANSCRIPTION_LANGUAGE] not in language_options:
-                errors[CONF_TRANSCRIPTION_LANGUAGE] = "invalid_transcription_language"
+                errors[SECTION_ADVANCED] = "invalid_transcription_language"
+                expand_advanced = True
+            try:
+                normalized_vocabulary = validate_custom_vocabulary(
+                    data.get(CONF_CUSTOM_VOCABULARY, "")
+                )
+            except VocabularyValidationError as err:
+                if SECTION_ADVANCED in errors:
+                    errors["base"] = errors[SECTION_ADVANCED]
+                errors[SECTION_ADVANCED] = err.error_key
+                description_placeholders.update(err.placeholders)
+                expand_advanced = True
+            else:
+                data[CONF_CUSTOM_VOCABULARY] = normalized_vocabulary
             if errors:
-                suggested = self.options | user_input
+                suggested = self.options | flat_input
+                self.options = suggested
             else:
                 if self._is_new:
                     return self.async_create_entry(title=name, data=data)
@@ -699,20 +882,8 @@ class STTSubentryFlowHandler(ConfigSubentryFlow):
             else suggested.get(CONF_NAME, self._get_reconfigure_subentry().title)
         )
         model_options = _model_options("stt", configured_model)
-        schema = vol.Schema(
+        advanced_schema = vol.Schema(
             {
-                vol.Required(CONF_NAME, default=subentry_name): cv.string,
-                vol.Required(
-                    CONF_MODEL,
-                    default=configured_model,
-                ): SelectSelector(
-                    SelectSelectorConfig(
-                        options=model_options,
-                        custom_value=True,
-                        mode=SelectSelectorMode.DROPDOWN,
-                        sort=False,
-                    )
-                ),
                 vol.Required(
                     CONF_TRANSCRIPTION_MODE,
                     default=suggested.get(CONF_TRANSCRIPTION_MODE, "auto"),
@@ -735,12 +906,41 @@ class STTSubentryFlowHandler(ConfigSubentryFlow):
                         mode=SelectSelectorMode.DROPDOWN,
                     )
                 ),
+                vol.Optional(CONF_CUSTOM_VOCABULARY): TextSelector(
+                    TextSelectorConfig(multiline=True)
+                ),
+                vol.Required(
+                    CONF_ASSIST_VOCABULARY,
+                    default=bool(suggested.get(CONF_ASSIST_VOCABULARY, False)),
+                ): bool,
+            }
+        )
+        schema = vol.Schema(
+            {
+                vol.Required(CONF_NAME, default=subentry_name): cv.string,
+                vol.Required(
+                    CONF_MODEL,
+                    default=configured_model,
+                ): SelectSelector(
+                    SelectSelectorConfig(
+                        options=model_options,
+                        custom_value=True,
+                        mode=SelectSelectorMode.DROPDOWN,
+                        sort=False,
+                    )
+                ),
+                vol.Optional(SECTION_ADVANCED): section(
+                    advanced_schema, {"collapsed": not expand_advanced}
+                ),
             }
         )
         return self.async_show_form(
             step_id="init",
-            data_schema=self.add_suggested_values_to_schema(schema, suggested),
+            data_schema=self.add_suggested_values_to_schema(
+                schema, _nested_suggested(suggested, _STT_ADVANCED_FIELDS)
+            ),
             errors=errors or None,
+            description_placeholders=description_placeholders or None,
             last_step=True,
         )
 
@@ -795,6 +995,39 @@ class TTSSubentryFlowHandler(ConfigSubentryFlow):
             self.voices = []
         return self.voices
 
+    def _validate_tts_input(
+        self, entry: MistralConfigEntry, flat_input: dict[str, Any]
+    ) -> tuple[dict[str, str], bool]:
+        """Validate TTS model, mode, normalization and loudness errors."""
+        errors: dict[str, str] = {}
+        expand_advanced = False
+        selected, known = entry.runtime_data.get_model_info(flat_input[CONF_MODEL])
+        mode = flat_input[CONF_SYNTHESIS_MODE]
+        if error := speech_model_error(selected, known, mode):
+            if error == "tts_option_invalid":
+                errors[SECTION_ADVANCED] = error
+                expand_advanced = True
+            else:
+                errors[CONF_MODEL] = error
+                if error == "model_no_synthesis_mode":
+                    expand_advanced = True
+        if mode == "realtime" and flat_input.get(CONF_NORMALIZE_AUDIO, False):
+            if SECTION_ADVANCED in errors:
+                errors["base"] = errors[SECTION_ADVANCED]
+            errors[SECTION_ADVANCED] = "tts_realtime_normalization"
+            expand_advanced = True
+        try:
+            flat_input[CONF_TARGET_LOUDNESS] = validate_target_loudness(
+                flat_input[CONF_TARGET_LOUDNESS]
+            )
+        except KeyError, ValueError:
+            if SECTION_ADVANCED in errors:
+                errors["base"] = "target_loudness_invalid"
+            else:
+                errors[SECTION_ADVANCED] = "target_loudness_invalid"
+            expand_advanced = True
+        return errors, expand_advanced
+
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> SubentryFlowResult:
@@ -803,24 +1036,20 @@ class TTSSubentryFlowHandler(ConfigSubentryFlow):
         if entry.state is not ConfigEntryState.LOADED:
             return self.async_abort(reason="entry_not_loaded")
 
+        config_entry = cast(MistralConfigEntry, entry)
         errors: dict[str, str] = {}
+        expand_advanced = False
+        suggested = self.options
         if user_input is not None:
-            selected, known = cast(
-                MistralConfigEntry, entry
-            ).runtime_data.get_model_info(user_input[CONF_MODEL])
-            mode = user_input.get(CONF_SYNTHESIS_MODE, "standard")
-            if error := speech_model_error(selected, known, mode):
-                errors[CONF_MODEL] = error
-            if mode == "realtime" and user_input.get(CONF_NORMALIZE_AUDIO, False):
-                errors[CONF_NORMALIZE_AUDIO] = "tts_realtime_normalization"
-            try:
-                user_input[CONF_TARGET_LOUDNESS] = validate_target_loudness(
-                    user_input[CONF_TARGET_LOUDNESS]
-                )
-            except KeyError, ValueError:
-                errors[CONF_TARGET_LOUDNESS] = "target_loudness_invalid"
+            flat_input = _merge_section_input(
+                user_input, self.options, _TTS_ADVANCED_FIELDS
+            )
+            flat_input.setdefault(CONF_SYNTHESIS_MODE, "standard")
+            flat_input.setdefault(CONF_NORMALIZE_AUDIO, self._is_new)
+            flat_input.setdefault(CONF_TARGET_LOUDNESS, DEFAULT_TARGET_LOUDNESS)
+            errors, expand_advanced = self._validate_tts_input(config_entry, flat_input)
             if not errors:
-                data = user_input.copy()
+                data = flat_input.copy()
                 name = data.pop(CONF_NAME)
                 if self._is_new:
                     return self.async_create_entry(title=name, data=data)
@@ -830,12 +1059,10 @@ class TTSSubentryFlowHandler(ConfigSubentryFlow):
                     title=name,
                     data=data,
                 )
+            suggested = self.options | flat_input
+            self.options = suggested
 
-        config_entry = cast(MistralConfigEntry, entry)
         voices = await self._async_get_voices(config_entry)
-        suggested = (
-            {**self.options, **user_input} if user_input is not None else self.options
-        )
         configured_model = suggested.get(CONF_MODEL, DEFAULT_TTS_MODEL)
         configured_voice = suggested.get(CONF_VOICE_ID)
         subentry_name = (
@@ -866,28 +1093,8 @@ class TTSSubentryFlowHandler(ConfigSubentryFlow):
             )
 
         model_options = _model_options("tts", configured_model)
-        schema = vol.Schema(
+        advanced_schema = vol.Schema(
             {
-                vol.Required(CONF_NAME, default=subentry_name): cv.string,
-                vol.Required(
-                    CONF_MODEL,
-                    default=configured_model,
-                ): SelectSelector(
-                    SelectSelectorConfig(
-                        options=model_options,
-                        custom_value=True,
-                        mode=SelectSelectorMode.DROPDOWN,
-                        sort=False,
-                    )
-                ),
-                vol.Required(CONF_VOICE_ID): SelectSelector(
-                    SelectSelectorConfig(
-                        options=voice_options,
-                        custom_value=True,
-                        mode=SelectSelectorMode.DROPDOWN,
-                        sort=True,
-                    )
-                ),
                 vol.Required(
                     CONF_SYNTHESIS_MODE,
                     default=suggested.get(CONF_SYNTHESIS_MODE, "standard"),
@@ -917,9 +1124,38 @@ class TTSSubentryFlowHandler(ConfigSubentryFlow):
                 ),
             }
         )
+        schema = vol.Schema(
+            {
+                vol.Required(CONF_NAME, default=subentry_name): cv.string,
+                vol.Required(
+                    CONF_MODEL,
+                    default=configured_model,
+                ): SelectSelector(
+                    SelectSelectorConfig(
+                        options=model_options,
+                        custom_value=True,
+                        mode=SelectSelectorMode.DROPDOWN,
+                        sort=False,
+                    )
+                ),
+                vol.Required(CONF_VOICE_ID): SelectSelector(
+                    SelectSelectorConfig(
+                        options=voice_options,
+                        custom_value=True,
+                        mode=SelectSelectorMode.DROPDOWN,
+                        sort=True,
+                    )
+                ),
+                vol.Optional(SECTION_ADVANCED): section(
+                    advanced_schema, {"collapsed": not expand_advanced}
+                ),
+            }
+        )
         return self.async_show_form(
             step_id="init",
-            data_schema=self.add_suggested_values_to_schema(schema, suggested),
-            errors=errors,
+            data_schema=self.add_suggested_values_to_schema(
+                schema, _nested_suggested(suggested, _TTS_ADVANCED_FIELDS)
+            ),
+            errors=errors or None,
             last_step=True,
         )

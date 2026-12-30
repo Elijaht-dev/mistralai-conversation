@@ -5,6 +5,27 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Optional speech-to-text vocabulary hints (`context_bias`) under **Advanced
+  options** with two independent opt-in sources (both disabled by default):
+  multiline **Custom phrases** and **Use Assist names and aliases**
+  ([#132](https://github.com/Elijaht-dev/mistralai-conversation/issues/132)).
+  Supports Batch and Realtime when provider discovery confirms model, mode and
+  region capability, with local normalization, priority ordering (custom
+  phrases, then preferred entity names, then extra aliases), local bounds (256
+  unique phrases, 256 UTF-8 bytes per phrase, 8 KiB total), diagnostics
+  redaction, sanitized failure logs and automatic pause/recovery warnings per
+  affected STT entity.
+
+### Changed
+
+- Group less common settings under a collapsed **Advanced options** section
+  across all four entity forms (Conversation, AI Task, Speech-to-text and
+  Text-to-speech) while keeping everyday setup simple, preserving saved
+  settings when collapsed and automatically expanding **Advanced options** on
+  validation errors inside the section (config migration 1.10).
+
 ## [1.6.0] - 2026-12-26
 
 ### Added

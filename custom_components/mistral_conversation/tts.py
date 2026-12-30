@@ -354,7 +354,7 @@ class MistralTTSEntity(TextToSpeechEntity, MistralBaseEntity):
         finally:
             await stream.aclose()
             self._realtime_streams.discard(stream)
-        self.coordinator.async_set_updated_data(self.coordinator.data or [])
+        self.coordinator.mark_connected()
 
     def _speech_options(self, options: dict[str, Any]) -> _SpeechOptions:
         """Validate voice, mode, normalization and discovered capabilities locally."""
@@ -472,7 +472,7 @@ class MistralTTSEntity(TextToSpeechEntity, MistralBaseEntity):
         else:
             processed_audio = bytes(response_data)
 
-        self.coordinator.async_set_updated_data(self.coordinator.data or [])
+        self.coordinator.mark_connected()
         return speech.extension, processed_audio
 
     def _validate_speech_model(self, mode: str, output_format: str) -> None:

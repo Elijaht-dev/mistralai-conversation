@@ -7,7 +7,7 @@ import base64
 import binascii
 import json
 import re
-from collections.abc import AsyncGenerator, AsyncIterable, Callable
+from collections.abc import AsyncGenerator, AsyncIterable, Callable, Sequence
 from contextlib import aclosing, asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -90,6 +90,7 @@ for _name in (
     "Prediction",
     "GuardrailConfig",
     "CompletionEvent",
+    "AudioTranscriptionCapabilities",
     "AudioTranscriptionRequest",
     "File",
     "TimestampGranularity",
@@ -119,8 +120,11 @@ for _name in (
     "VoiceKind",
     "AudioFormat",
     "RealtimeTranscriptionError",
+    "RealtimeTranscriptionSession",
     "RealtimeTranscriptionSessionCreated",
     "RealtimeTranscriptionSessionUpdated",
+    "RealtimeTranscriptionSessionUpdatePayload",
+    "RealtimeTranscriptionSessionUpdateMessage",
     "TranscriptionStreamDone",
     "CompletionArgs",
     "ConversationResponse",
@@ -204,6 +208,17 @@ class ImageGenerationSources:
 
     file_ids: tuple[str, ...] = field(default=(), repr=False)
     urls: tuple[str, ...] = field(default=(), repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class RealtimeTranscriptionOptions:
+    """Per-request Realtime STT options kept out of representations."""
+
+    language: str | None = None
+    context_bias: Sequence[str] | None = field(default=None, repr=False)
+    resolve_context_bias: Callable[[], Sequence[str] | None] | None = field(
+        default=None, repr=False
+    )
 
 
 def _create_client(
@@ -350,15 +365,10 @@ def _realtime_url(client: Mistral, model: str, path: str) -> tuple[str, dict[str
     return url, headers
 
 
-_SAFE_EVENT_TYPE = re.compile(r"^[a-z][a-z0-9._-]{0,63}$")
-
-
 def _safe_event_type(event: object) -> str | None:
-    """Return a protocol event name only when it looks like a safe token."""
-    if isinstance(event, UnknownRealtimeEvent) and isinstance(event.type, str):
-        return (
-            event.type if _SAFE_EVENT_TYPE.fullmatch(event.type) else "<unrecognized>"
-        )
+    """Identify unrecognized protocol events without logging provider strings."""
+    if isinstance(event, UnknownRealtimeEvent):
+        return "<unrecognized>"
     return None
 
 
@@ -444,13 +454,17 @@ def _validate_realtime_stt_session(
 
 @asynccontextmanager
 async def _connect_realtime(
-    client: Mistral, model: str, *, language: str | None = None
+    client: Mistral,
+    model: str,
+    options: RealtimeTranscriptionOptions | None = None,
 ) -> AsyncGenerator[RealtimeConnection]:
     """Open a verified HA-safe socket, then use the SDK's protocol objects."""
     # The SDK's connect() cannot accept a prepared SSLContext. Its default
     # websockets transport loads certificates on HA's loop. Keep this narrow
     # connection adapter until that public SDK API can receive HA's context;
     # all audio messages and event parsing remain owned by the official SDK.
+    language = options.language if options is not None else None
+    raw_bias = options.context_bias if options is not None else None
     url, headers = _realtime_url(client, model, "/v1/audio/transcriptions/realtime")
     setup_deadline = asyncio.get_running_loop().time() + SETUP_TIMEOUT_MS / 1000
     async with websocket_connect(
@@ -480,8 +494,15 @@ async def _connect_realtime(
                 if model.casefold() in REALTIME_STT_MODELS
                 else None
             )
+            resolved_bias = (
+                options.resolve_context_bias()
+                if options is not None and options.resolve_context_bias is not None
+                else raw_bias
+            )
+            bias_terms = list(resolved_bias) if resolved_bias else None
             await connection.update_session(
                 models.AudioFormat(encoding="pcm_s16le", sample_rate=16000),
+                context_bias=bias_terms,
                 language=language,
                 target_streaming_delay_ms=delay_ms,
             )
@@ -489,10 +510,11 @@ async def _connect_realtime(
             _validate_realtime_stt_session(model, language, delay_ms, updated)
             LOGGER.debug(
                 "Mistral Realtime STT session ready for model %s "
-                "(delay_ms=%s, language_pinned=%s)",
+                "(delay_ms=%s, language_pinned=%s, vocabulary_count=%d)",
                 model,
                 delay_ms,
                 language is not None,
+                len(bias_terms) if bias_terms else 0,
             )
         try:
             yield connection
@@ -574,15 +596,14 @@ async def _transcribe_realtime(
     client: Mistral,
     model: str,
     stream: AsyncIterable[bytes],
-    *,
-    language: str | None,
+    options: RealtimeTranscriptionOptions | None,
     on_final: Callable[[str], None] | None,
 ) -> str:
     """Supervise upload and download so neither can mask the other's failure."""
     # The SDK event generator closes the socket in its finally block. Own its
     # lifetime here so the supervisor also waits for the closing handshake.
     async with (
-        _connect_realtime(client, model, language=language) as connection,
+        _connect_realtime(client, model, options) as connection,
         aclosing(cast(AsyncGenerator[RealtimeEvent], connection.events())) as events,
     ):
         sender = asyncio.create_task(_send_realtime_audio(connection, stream))
@@ -612,15 +633,13 @@ async def async_transcribe_realtime(
     model: str,
     stream: AsyncIterable[bytes],
     *,
-    language: str | None = None,
+    options: RealtimeTranscriptionOptions | None = None,
     on_final: Callable[[str], None] | None = None,
 ) -> str:
     """Notify Assist of validated final text before waiting for socket closure."""
     try:
         async with asyncio.timeout(REQUEST_TIMEOUT_MS / 1000):
-            return await _transcribe_realtime(
-                client, model, stream, language=language, on_final=on_final
-            )
+            return await _transcribe_realtime(client, model, stream, options, on_final)
     except (
         RealtimeTranscriptionException,
         WebSocketException,
@@ -1066,9 +1085,26 @@ def _parse_model(model: BaseModelCard | FTModelCard) -> MistralModel | None:
         return None
 
     capabilities = model.capabilities
+    transcription = (
+        model.audio_transcription_capabilities
+        if isinstance(model, BaseModelCard)
+        else None
+    )
     speech = (
         model.audio_speech_capabilities if isinstance(model, BaseModelCard) else None
     )
+
+    transcription_modes: tuple[str, ...] | None = None
+    transcription_context_bias: bool | None = None
+    if isinstance(transcription, models.AudioTranscriptionCapabilities):
+        if transcription.modes is not None:
+            transcription_modes = tuple(transcription.modes)
+        # The SDK defaults omitted context_bias to False; inspect fields set by
+        # the provider so an omitted or null value remains unknown.
+        if "context_bias" in transcription.model_fields_set and isinstance(
+            transcription.context_bias, bool
+        ):
+            transcription_context_bias = transcription.context_bias
 
     return MistralModel(
         id=model.id,
@@ -1078,6 +1114,8 @@ def _parse_model(model: BaseModelCard | FTModelCard) -> MistralModel | None:
         completion_chat=bool(capabilities.completion_chat),
         audio_transcription=bool(capabilities.audio_transcription),
         audio_transcription_realtime=bool(capabilities.audio_transcription_realtime),
+        audio_transcription_modes=transcription_modes,
+        audio_transcription_context_bias=transcription_context_bias,
         audio_speech=bool(capabilities.audio_speech),
         audio_speech_modes=(
             tuple(speech.modes)

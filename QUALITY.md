@@ -51,6 +51,12 @@ TTS derive their WebSocket hosts from that client. An invalid server value
 stops client creation. Regional failures never trigger a retry on Global.
 Configuration migration 1.9 materializes `web_search: "off"` for existing
 Conversation subentries while preserving any explicit saved value.
+Configuration migration 1.10 materializes `custom_vocabulary: ""` and
+`assist_vocabulary: False` for existing STT subentries only, preserving
+explicit values, subentry IDs and non-STT subentries. All four entity config
+forms group less common controls inside a collapsed `advanced` section while
+persisting flat subentry data, preserving omitted sections and expanding
+`advanced` automatically on nested validation errors.
 
 ### Models, conversation and tools
 
@@ -150,6 +156,32 @@ tags. Invalid saved language settings fail before reading audio. Realtime sends 
 language through the SDK session update and requires acknowledgement of a pinned
 language before uploading audio; missing or mismatched values close the request.
 
+STT model discovery parses `BaseModelCard.audio_transcription_capabilities`
+using Pydantic `model_fields_set` so an omitted or null `context_bias` stays
+unknown rather than collapsing to the SDK's `False` default. Vocabulary hints
+(`context_bias`) are sent only when enabled and support is confirmed for the
+active model, transport mode and account region. Explicit negative capabilities
+always override any fallback; missing metadata pauses vocabulary until confirmed.
+Paused STT entities keep transcription working without hints, skip Assist
+exposure lookups, retain saved settings and raise one non-fixable warning issue
+per affected entity (`stt_vocabulary_paused_<subentry_id>`), updated on setup,
+reconfiguration, model replacement and discovery refresh, independent of model
+deprecation repairs.
+
+When vocabulary is enabled and supported, typed custom phrases are normalized
+and validated against local safeguards (256 unique phrases, 256 UTF-8 bytes per
+phrase, 8 KiB total). When the Assist switch is enabled, current Assist exposure
+(`async_should_expose`) and ordered aliases (`intent.async_get_entity_aliases`
+with `allow_empty=True`) are collected freshly right before sending hints,
+skipping disabled, unexposed, stale, cleared-alias and ID-only registry-less
+entities. Deduplication compares NFKC-normalized casefolded keys while keeping
+original spelling, prioritizing custom phrases, then preferred entity names,
+then extra aliases in a stable order; oversized automatic phrases are skipped so
+smaller eligible phrases still fit. Empty or paused lists omit `context_bias`
+from both Batch file requests and Realtime pre-audio `session.update` messages.
+Provider failures on biased requests retain error classification without
+retrying across modes or regions and keep provider text out of logs and errors.
+
 TTS normalization measures provider WAV audio and applies a second FFmpeg pass.
 Gain and peaks are bounded; silence and short/unmeasurable clips are not
 amplified. Audio stays in process pipes. Timeout, cancellation and unload reap
@@ -235,9 +267,12 @@ schedule discovery recovery; validation and rate-limit errors do not mark the
 account offline.
 
 Empty streams, explicit stream errors, unsupported content, malformed media and
-exceeded limits fail closed. Diagnostics redact credentials, prompts and voice
-IDs. Integration traces exclude prompt, attachment and audio content and signed
-storage URLs. Provider error text is bounded and normalized. See
+exceeded limits fail closed. Diagnostics redact credentials, prompts, voice IDs
+and custom STT phrases. Integration traces and integration-owned logs exclude
+prompt, attachment, audio, vocabulary, unrecognized protocol event strings and
+signed storage URL content (keep third-party SDK and WebSocket transport debug
+loggers disabled in normal operation). Provider error text is bounded and
+normalized, and omitted from biased STT failure logs. See
 [SECURITY.md](SECURITY.md) for deployment guidance and private vulnerability
 reporting.
 
@@ -250,6 +285,7 @@ reporting.
 | Attachments | 10 files, 20 MiB each |
 | Generated image | 20 MiB; 2,048-token text-output limit |
 | STT input / TTS output | 25 MiB per request |
+| STT vocabulary hints | 256 unique phrases, 256 UTF-8 bytes per phrase, 8 KiB total (local safeguard) |
 | TTS input text | 5,000 characters |
 | Setup / provider request timeout | 10 / 300 seconds |
 | Realtime / image generation and download | 300-second overall deadline |

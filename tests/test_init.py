@@ -33,6 +33,8 @@ from custom_components.mistral_conversation import (
 )
 from custom_components.mistral_conversation.api import MistralClientResources
 from custom_components.mistral_conversation.const import (
+    CONF_ASSIST_VOCABULARY,
+    CONF_CUSTOM_VOCABULARY,
     CONF_IMAGE_MODEL,
     CONF_MAX_TOKENS,
     CONF_NORMALIZE_AUDIO,
@@ -300,7 +302,7 @@ async def test_migration_normalizes_preview_data(
 
     assert await async_migrate_entry(hass, entry)
 
-    assert entry.minor_version == 9
+    assert entry.minor_version == 10
     chat_only, legacy = [
         subentry
         for subentry in entry.subentries.values()
@@ -368,7 +370,7 @@ async def test_migration_does_not_duplicate_voice_platform_subentries(
 
     assert await async_migrate_entry(hass, entry)
 
-    assert entry.minor_version == 9
+    assert entry.minor_version == 10
     assert [subentry.subentry_type for subentry in entry.subentries.values()].count(
         SUBENTRY_TYPE_AI_TASK
     ) == 1
@@ -406,7 +408,7 @@ async def test_migration_preserves_account_region(hass, saved):
     )
     entry.add_to_hass(hass)
     assert await async_migrate_entry(hass, entry)
-    assert entry.minor_version == 9
+    assert entry.minor_version == 10
     assert entry.data == {CONF_API_KEY: "test-api-key", CONF_REGION: "global", **saved}
     before = entry.as_dict()
     assert await async_migrate_entry(hass, entry)
@@ -442,13 +444,15 @@ async def test_migration_preserves_transcription_language(
     subentry = next(iter(entry.subentries.values()))
     subentry_id = subentry.subentry_id
     assert await async_migrate_entry(hass, entry)
-    assert entry.minor_version == 9
+    assert entry.minor_version == 10
     assert entry.subentries[subentry_id] is subentry
     assert subentry.title == "Existing microphone"
     assert subentry.unique_id == "test-microphone"
     assert subentry.data == {
         **original,
         CONF_TRANSCRIPTION_LANGUAGE: selection or "legacy",
+        CONF_CUSTOM_VOCABULARY: "",
+        CONF_ASSIST_VOCABULARY: False,
     }
     before = entry.as_dict()
     assert await async_migrate_entry(hass, entry)
@@ -478,7 +482,7 @@ async def test_migration_keeps_existing_tts_audio_unchanged(
     subentry = next(iter(entry.subentries.values()))
 
     assert await async_migrate_entry(hass, entry)
-    assert entry.minor_version == 9
+    assert entry.minor_version == 10
     assert subentry.data == {
         CONF_MODEL: DEFAULT_TTS_MODEL,
         CONF_VOICE_ID: "voice-1",
@@ -487,7 +491,7 @@ async def test_migration_keeps_existing_tts_audio_unchanged(
         CONF_TARGET_LOUDNESS: DEFAULT_TARGET_LOUDNESS,
     }
     assert await async_migrate_entry(hass, entry)
-    assert entry.minor_version == 9
+    assert entry.minor_version == 10
     assert len(entry.subentries) == 1
 
 
@@ -521,7 +525,7 @@ async def test_migration_preserves_speech_settings_and_subentry_ids(hass, saved_
     assert tuple(entry.subentries) == before
     subentry = next(iter(entry.subentries.values()))
     assert subentry.data == {**original, CONF_SYNTHESIS_MODE: saved_mode or "standard"}
-    assert entry.minor_version == 9
+    assert entry.minor_version == 10
     assert await async_migrate_entry(hass, entry)
     assert subentry.data == {**original, CONF_SYNTHESIS_MODE: saved_mode or "standard"}
 
@@ -558,7 +562,7 @@ async def test_migration_materializes_old_defaults_and_preserves_settings(
     )
     entry.add_to_hass(hass)
     assert await async_migrate_entry(hass, entry)
-    assert entry.minor_version == 9
+    assert entry.minor_version == 10
     by_type = {
         subentry.subentry_type: dict(subentry.data)
         for subentry in entry.subentries.values()
@@ -571,6 +575,8 @@ async def test_migration_materializes_old_defaults_and_preserves_settings(
             CONF_MODEL: DEFAULT_STT_MODEL,
             CONF_TRANSCRIPTION_MODE: "auto",
             CONF_TRANSCRIPTION_LANGUAGE: "legacy",
+            CONF_CUSTOM_VOCABULARY: "",
+            CONF_ASSIST_VOCABULARY: False,
         }
         assert by_type[SUBENTRY_TYPE_TTS][CONF_MODEL] == DEFAULT_TTS_MODEL
     assert await async_migrate_entry(hass, entry)
@@ -622,9 +628,316 @@ async def test_migration_preserves_web_search_setting(
         if sub.subentry_type == SUBENTRY_TYPE_AI_TASK
     )
     assert await async_migrate_entry(hass, entry)
-    assert entry.minor_version == 9
+    assert entry.minor_version == 10
     assert conv_subentry.data == {**original, CONF_WEB_SEARCH: saved_mode or "off"}
     assert CONF_WEB_SEARCH not in ai_task_subentry.data
     before = entry.as_dict()
     assert await async_migrate_entry(hass, entry)
     assert entry.as_dict() == before
+
+
+async def test_migration_1_10_adds_stt_vocabulary_defaults_and_preserves_explicit(
+    hass: HomeAssistant,
+) -> None:
+    """Migration 1.10 updates STT subentries only and preserves independent settings."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=1,
+        minor_version=9,
+        data={CONF_API_KEY: "test-api-key", CONF_REGION: "eu"},
+        subentries_data=[
+            {
+                "subentry_type": SUBENTRY_TYPE_STT,
+                "data": {
+                    CONF_MODEL: "voxtral-mini-transcribe-3-1",
+                    CONF_TRANSCRIPTION_MODE: "batch",
+                    CONF_TRANSCRIPTION_LANGUAGE: "fr",
+                },
+                "title": "Kitchen mic",
+                "unique_id": "stt-1",
+            },
+            {
+                "subentry_type": SUBENTRY_TYPE_STT,
+                "data": {
+                    CONF_MODEL: "voxtral-mini-transcribe-realtime-3-1",
+                    CONF_TRANSCRIPTION_MODE: "realtime",
+                    CONF_TRANSCRIPTION_LANGUAGE: "pipeline",
+                    CONF_CUSTOM_VOCABULARY: "Klara Moreau",
+                    CONF_ASSIST_VOCABULARY: True,
+                },
+                "title": "Office mic",
+                "unique_id": "stt-2",
+            },
+            {
+                "subentry_type": SUBENTRY_TYPE_CONVERSATION,
+                "data": DEFAULT_CONVERSATION_OPTIONS.copy(),
+                "title": "Conversation",
+                "unique_id": None,
+            },
+            {
+                "subentry_type": SUBENTRY_TYPE_AI_TASK,
+                "data": DEFAULT_AI_TASK_OPTIONS.copy(),
+                "title": "AI Task",
+                "unique_id": None,
+            },
+            {
+                "subentry_type": SUBENTRY_TYPE_TTS,
+                "data": {CONF_MODEL: DEFAULT_TTS_MODEL, CONF_VOICE_ID: "voice-1"},
+                "title": "Speaker",
+                "unique_id": None,
+            },
+        ],
+    )
+    entry.add_to_hass(hass)
+    before_ids = tuple(entry.subentries)
+
+    assert await async_migrate_entry(hass, entry)
+    assert entry.minor_version == 10
+    assert tuple(entry.subentries) == before_ids
+
+    by_title = {sub.title: sub for sub in entry.subentries.values()}
+    assert by_title["Kitchen mic"].data == {
+        CONF_MODEL: "voxtral-mini-transcribe-3-1",
+        CONF_TRANSCRIPTION_MODE: "batch",
+        CONF_TRANSCRIPTION_LANGUAGE: "fr",
+        CONF_CUSTOM_VOCABULARY: "",
+        CONF_ASSIST_VOCABULARY: False,
+    }
+    assert by_title["Office mic"].data == {
+        CONF_MODEL: "voxtral-mini-transcribe-realtime-3-1",
+        CONF_TRANSCRIPTION_MODE: "realtime",
+        CONF_TRANSCRIPTION_LANGUAGE: "pipeline",
+        CONF_CUSTOM_VOCABULARY: "Klara Moreau",
+        CONF_ASSIST_VOCABULARY: True,
+    }
+    for non_stt in ("Conversation", "AI Task", "Speaker"):
+        assert CONF_CUSTOM_VOCABULARY not in by_title[non_stt].data
+        assert CONF_ASSIST_VOCABULARY not in by_title[non_stt].data
+
+    snapshot = entry.as_dict()
+    assert await async_migrate_entry(hass, entry)
+    assert entry.as_dict() == snapshot
+
+
+async def test_stt_vocabulary_paused_warning_lifecycle_and_independence(
+    hass: HomeAssistant,
+    mock_provider: MagicMock,
+    issue_registry: ir.IssueRegistry,
+) -> None:
+    """One warning per paused STT entity updates on refresh, opt-out and removal."""
+    entry = MockConfigEntry(
+        title="Mistral AI",
+        domain=DOMAIN,
+        data={CONF_API_KEY: "test-api-key", CONF_REGION: "global"},
+        version=1,
+        minor_version=10,
+        subentries_data=[
+            {
+                "subentry_type": SUBENTRY_TYPE_STT,
+                "data": {
+                    CONF_MODEL: "voxtral-mini-transcribe-3-1",
+                    CONF_TRANSCRIPTION_MODE: "auto",
+                    CONF_TRANSCRIPTION_LANGUAGE: "pipeline",
+                    CONF_CUSTOM_VOCABULARY: "Secret-Term-Alpha",
+                    CONF_ASSIST_VOCABULARY: False,
+                },
+                "title": "Kitchen mic",
+                "unique_id": None,
+            },
+            {
+                "subentry_type": SUBENTRY_TYPE_STT,
+                "data": {
+                    CONF_MODEL: "voxtral-unsupported",
+                    CONF_TRANSCRIPTION_MODE: "auto",
+                    CONF_TRANSCRIPTION_LANGUAGE: "pipeline",
+                    CONF_CUSTOM_VOCABULARY: "",
+                    CONF_ASSIST_VOCABULARY: True,
+                },
+                "title": "Hall mic",
+                "unique_id": None,
+            },
+            {
+                "subentry_type": SUBENTRY_TYPE_STT,
+                "data": {
+                    CONF_MODEL: "voxtral-unsupported",
+                    CONF_TRANSCRIPTION_MODE: "auto",
+                    CONF_TRANSCRIPTION_LANGUAGE: "pipeline",
+                    CONF_CUSTOM_VOCABULARY: "",
+                    CONF_ASSIST_VOCABULARY: False,
+                },
+                "title": "Plain mic",
+                "unique_id": None,
+            },
+        ],
+    )
+    entry.add_to_hass(hass)
+    assert await async_setup_component(hass, DOMAIN, {})
+    await hass.async_block_till_done()
+
+    by_title = {sub.title: sub for sub in entry.subentries.values()}
+    kitchen = by_title["Kitchen mic"]
+    hall = by_title["Hall mic"]
+    plain = by_title["Plain mic"]
+    kitchen_issue_id = f"stt_vocabulary_paused_{kitchen.subentry_id}"
+    hall_issue_id = f"stt_vocabulary_paused_{hall.subentry_id}"
+    plain_issue_id = f"stt_vocabulary_paused_{plain.subentry_id}"
+
+    # Initial discovery has no STT models: enabled entities warn, disabled stays silent.
+    kitchen_issue = issue_registry.async_get_issue(DOMAIN, kitchen_issue_id)
+    assert kitchen_issue is not None
+    assert not kitchen_issue.is_fixable
+    assert kitchen_issue.severity is ir.IssueSeverity.WARNING
+    assert kitchen_issue.translation_key == "stt_vocabulary_paused"
+    assert kitchen_issue.translation_placeholders == {
+        "model": "voxtral-mini-transcribe-3-1",
+        "subentry_name": "Kitchen mic",
+    }
+    assert "Secret-Term-Alpha" not in repr(kitchen_issue)
+    assert issue_registry.async_get_issue(DOMAIN, hall_issue_id) is not None
+    assert issue_registry.async_get_issue(DOMAIN, plain_issue_id) is None
+
+    # Discovery confirms context_bias on Kitchen's model and explicitly refuses Hall's,
+    # while also deprecating Hall's model to prove both issues remain independent.
+    entry.runtime_data.async_set_updated_data(
+        [
+            MistralModel(
+                id="voxtral-mini-transcribe-3-1",
+                audio_transcription=True,
+                audio_transcription_modes=("offline",),
+                audio_transcription_context_bias=True,
+            ),
+            MistralModel(
+                id="voxtral-unsupported",
+                audio_transcription=True,
+                audio_transcription_modes=("offline",),
+                audio_transcription_context_bias=False,
+                deprecation=datetime(2027, 3, 1, tzinfo=UTC),
+                replacement_model="voxtral-mini-transcribe-3-1",
+            ),
+        ]
+    )
+    assert issue_registry.async_get_issue(DOMAIN, kitchen_issue_id) is None
+    assert issue_registry.async_get_issue(DOMAIN, hall_issue_id) is not None
+    assert (
+        issue_registry.async_get_issue(DOMAIN, f"model_deprecated_{hall.subentry_id}")
+        is not None
+    )
+
+    # Disabling vocabulary clears Hall's warning while keeping its deprecation repair.
+    hass.config_entries.async_update_subentry(
+        entry,
+        hall,
+        data={**hall.data, CONF_ASSIST_VOCABULARY: False},
+    )
+    await hass.async_block_till_done()
+    assert issue_registry.async_get_issue(DOMAIN, hall_issue_id) is None
+
+    # Re-enabling on an unknown model recreates the warning; removal clears it.
+    hass.config_entries.async_update_subentry(
+        entry,
+        hall,
+        data={**hall.data, CONF_ASSIST_VOCABULARY: True},
+    )
+    await hass.async_block_till_done()
+    assert issue_registry.async_get_issue(DOMAIN, hall_issue_id) is not None
+    assert hass.config_entries.async_remove_subentry(entry, hall.subentry_id)
+    await hass.async_block_till_done()
+    assert issue_registry.async_get_issue(DOMAIN, hall_issue_id) is None
+
+    # Removing the entry cleans up any remaining paused-vocabulary warnings.
+    entry.runtime_data.async_set_updated_data([])
+    assert issue_registry.async_get_issue(DOMAIN, kitchen_issue_id) is not None
+    await async_remove_entry(hass, entry)
+    assert issue_registry.async_get_issue(DOMAIN, kitchen_issue_id) is None
+
+
+async def test_unload_and_remove_stt_subentry_never_orphans_vocabulary_warning(
+    hass: HomeAssistant,
+    mock_provider: MagicMock,
+    issue_registry: ir.IssueRegistry,
+) -> None:
+    """Removing a paused STT subentry while unloaded leaves no stale warning."""
+    entry = MockConfigEntry(
+        title="Mistral AI",
+        domain=DOMAIN,
+        data={CONF_API_KEY: "test-api-key", CONF_REGION: "global"},
+        version=1,
+        minor_version=10,
+        subentries_data=[
+            {
+                "subentry_type": SUBENTRY_TYPE_STT,
+                "data": {
+                    CONF_MODEL: "ft:custom-stt",
+                    CONF_TRANSCRIPTION_MODE: "auto",
+                    CONF_TRANSCRIPTION_LANGUAGE: "pipeline",
+                    CONF_CUSTOM_VOCABULARY: "Klara Moreau",
+                    CONF_ASSIST_VOCABULARY: False,
+                },
+                "title": "Temporary mic",
+                "unique_id": None,
+            }
+        ],
+    )
+    entry.add_to_hass(hass)
+    assert await async_setup_component(hass, DOMAIN, {})
+    await hass.async_block_till_done()
+
+    subentry = next(iter(entry.subentries.values()))
+    issue_id = f"stt_vocabulary_paused_{subentry.subentry_id}"
+    assert issue_registry.async_get_issue(DOMAIN, issue_id) is not None
+
+    # Unload clears the warning; removing the subentry while unloaded and
+    # reloading must not resurrect it.
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert issue_registry.async_get_issue(DOMAIN, issue_id) is None
+    assert hass.config_entries.async_remove_subentry(entry, subentry.subentry_id)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert issue_registry.async_get_issue(DOMAIN, issue_id) is None
+
+
+async def test_unload_detaches_issue_listener_before_close(
+    hass: HomeAssistant,
+    mock_provider: MagicMock,
+    issue_registry: ir.IssueRegistry,
+) -> None:
+    """A coordinator notification during async_close cannot recreate paused warnings."""
+    entry = MockConfigEntry(
+        title="Mistral AI",
+        domain=DOMAIN,
+        data={CONF_API_KEY: "test-api-key", CONF_REGION: "global"},
+        version=1,
+        minor_version=10,
+        subentries_data=[
+            {
+                "subentry_type": SUBENTRY_TYPE_STT,
+                "data": {
+                    CONF_MODEL: "ft:custom-stt",
+                    CONF_TRANSCRIPTION_MODE: "auto",
+                    CONF_TRANSCRIPTION_LANGUAGE: "pipeline",
+                    CONF_CUSTOM_VOCABULARY: "Klara Moreau",
+                    CONF_ASSIST_VOCABULARY: False,
+                },
+                "title": "Closing mic",
+                "unique_id": None,
+            }
+        ],
+    )
+    entry.add_to_hass(hass)
+    assert await async_setup_component(hass, DOMAIN, {})
+    await hass.async_block_till_done()
+
+    subentry = next(iter(entry.subentries.values()))
+    issue_id = f"stt_vocabulary_paused_{subentry.subentry_id}"
+    assert issue_registry.async_get_issue(DOMAIN, issue_id) is not None
+
+    async def close_with_notification(_hass: HomeAssistant, _resources: object) -> None:
+        entry.runtime_data.async_set_updated_data([])
+
+    with patch(
+        "custom_components.mistral_conversation.coordinator.async_close_client",
+        side_effect=close_with_notification,
+    ):
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+    assert issue_registry.async_get_issue(DOMAIN, issue_id) is None

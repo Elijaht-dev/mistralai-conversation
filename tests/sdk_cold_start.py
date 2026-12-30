@@ -27,7 +27,9 @@ class BlockingCalls(logging.Handler):
 async def exercise(api, client, endpoint: str) -> None:
     """Exercise one endpoint before any other request can warm the SDK."""
     if endpoint == "models":
-        assert await api.async_get_models(client) == []
+        models = await api.async_get_models(client)
+        assert len(models) == 1
+        assert models[0].audio_transcription_context_bias is True
     elif endpoint == "voices":
         voices = await api.async_get_voices(client)
         assert [(voice.id, voice.name, voice.languages) for voice in voices] == [
@@ -50,6 +52,7 @@ async def exercise(api, client, endpoint: str) -> None:
         result = await client.audio.transcriptions.complete_async(
             model="test-model",
             file={"file_name": "test.wav", "content": b"test"},
+            context_bias=["Klara Moreau"],
         )
         assert result.text == "Hello"
     elif endpoint == "tts":
@@ -168,7 +171,27 @@ def _success_response(httpx2, endpoint: str, request):
     return (
         image_response(httpx2, endpoint)
         if endpoint.startswith("image_")
-        else httpx2.Response(200, json={"object": "list", "data": []})
+        else httpx2.Response(
+            200,
+            json={
+                "object": "list",
+                "data": [
+                    {
+                        "id": "voxtral-mini-transcribe-3-1",
+                        "object": "model",
+                        "type": "base",
+                        "capabilities": {
+                            "completion_chat": False,
+                            "audio_transcription": True,
+                        },
+                        "audio_transcription_capabilities": {
+                            "modes": ["offline"],
+                            "context_bias": True,
+                        },
+                    }
+                ],
+            },
+        )
     )
 
 

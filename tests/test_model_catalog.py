@@ -11,6 +11,7 @@ from custom_components.mistral_conversation.const import (
 )
 from custom_components.mistral_conversation.model_catalog import (
     resolve_transcription_transport,
+    resolve_vocabulary_support,
     speech_model_error,
 )
 
@@ -114,3 +115,171 @@ def test_known_incompatible_models_and_invalid_modes_fail_closed(batch, realtime
     )
     with pytest.raises(ValueError):
         resolve_transcription_transport(model, True, mode)
+
+
+@pytest.mark.parametrize("region", ["global", "eu", "us"])
+@pytest.mark.parametrize(
+    ("model", "known", "transport", "expected"),
+    [
+        (
+            MistralModel(
+                id="voxtral-mini-transcribe-3-1",
+                audio_transcription=True,
+                audio_transcription_modes=("offline",),
+                audio_transcription_context_bias=True,
+            ),
+            True,
+            "batch",
+            "supported",
+        ),
+        (
+            MistralModel(
+                id="voxtral-mini-transcribe-realtime-3-1",
+                audio_transcription_realtime=True,
+                audio_transcription_modes=("realtime",),
+                audio_transcription_context_bias=True,
+            ),
+            True,
+            "realtime",
+            "supported",
+        ),
+        (
+            MistralModel(
+                id="voxtral-both",
+                audio_transcription=True,
+                audio_transcription_realtime=True,
+                audio_transcription_modes=None,
+                audio_transcription_context_bias=True,
+            ),
+            True,
+            "batch",
+            "supported",
+        ),
+        (
+            MistralModel(
+                id="voxtral-offline-only",
+                audio_transcription=True,
+                audio_transcription_realtime=True,
+                audio_transcription_modes=("offline",),
+                audio_transcription_context_bias=True,
+            ),
+            True,
+            "realtime",
+            "unsupported",
+        ),
+        (
+            MistralModel(
+                id="voxtral-no-rt-flag",
+                audio_transcription=True,
+                audio_transcription_realtime=False,
+                audio_transcription_context_bias=True,
+            ),
+            True,
+            "realtime",
+            "unsupported",
+        ),
+        (
+            MistralModel(
+                id="voxtral-explicit-false",
+                audio_transcription=True,
+                audio_transcription_modes=("offline",),
+                audio_transcription_context_bias=False,
+            ),
+            True,
+            "batch",
+            "unsupported",
+        ),
+        (
+            MistralModel(
+                id="voxtral-omitted",
+                audio_transcription=True,
+                audio_transcription_modes=("offline",),
+                audio_transcription_context_bias=None,
+            ),
+            True,
+            "batch",
+            "unknown",
+        ),
+        (
+            MistralModel(id="voxtral-mini-transcribe-realtime-3-1"),
+            False,
+            "realtime",
+            "unknown",
+        ),
+        (
+            MistralModel(id="ft:custom-stt"),
+            False,
+            "batch",
+            "unknown",
+        ),
+    ],
+)
+def test_vocabulary_support_tri_state(model, known, transport, region, expected):
+    """Discovered context_bias governs support on Global, EU and US endpoints."""
+    assert resolve_vocabulary_support(model, known, transport, region) == expected
+
+
+def test_vocabulary_support_fallbacks_respect_explicit_negative_mode_and_region():
+    """Verified fallbacks never override explicit refusal or cross modes/regions."""
+    fallbacks = frozenset({("voxtral-alias", "batch", "global")})
+
+    explicit_false = MistralModel(
+        id="voxtral-exact",
+        aliases=("voxtral-alias",),
+        audio_transcription=True,
+        audio_transcription_context_bias=False,
+    )
+    assert (
+        resolve_vocabulary_support(
+            explicit_false, True, "batch", "global", verified_fallbacks=fallbacks
+        )
+        == "unsupported"
+    )
+
+    missing_meta = MistralModel(
+        id="voxtral-exact",
+        aliases=("voxtral-alias",),
+        audio_transcription=True,
+        audio_transcription_realtime=True,
+        audio_transcription_context_bias=None,
+    )
+    assert (
+        resolve_vocabulary_support(
+            missing_meta, True, "batch", "global", verified_fallbacks=fallbacks
+        )
+        == "supported"
+    )
+    assert (
+        resolve_vocabulary_support(
+            missing_meta, True, "realtime", "global", verified_fallbacks=fallbacks
+        )
+        == "unknown"
+    )
+    assert (
+        resolve_vocabulary_support(
+            missing_meta, True, "batch", "eu", verified_fallbacks=fallbacks
+        )
+        == "unknown"
+    )
+    assert (
+        resolve_vocabulary_support(
+            missing_meta, True, "batch", "us", verified_fallbacks=fallbacks
+        )
+        == "unknown"
+    )
+    assert (
+        resolve_vocabulary_support(
+            MistralModel(id="VOXTRAL-ALIAS"),
+            False,
+            "batch",
+            "global",
+            verified_fallbacks=fallbacks,
+        )
+        == "supported"
+    )
+    assert (
+        resolve_vocabulary_support(
+            missing_meta, True, "batch", "invalid-region", verified_fallbacks=fallbacks
+        )
+        == "unsupported"
+    )

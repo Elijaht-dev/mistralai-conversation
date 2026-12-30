@@ -10,10 +10,10 @@ from homeassistant.const import CONF_API_KEY, CONF_PROMPT
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 
-from .const import CONF_VOICE_ID
+from .const import CONF_CUSTOM_VOCABULARY, CONF_VOICE_ID
 from .coordinator import MistralConfigEntry
 
-TO_REDACT = {CONF_API_KEY, CONF_PROMPT, CONF_VOICE_ID}
+TO_REDACT = {CONF_API_KEY, CONF_CUSTOM_VOCABULARY, CONF_PROMPT, CONF_VOICE_ID}
 
 
 def _sdk_version() -> str:
@@ -61,6 +61,10 @@ async def async_get_config_entry_diagnostics(
                     "completion_chat": model.completion_chat,
                     "audio_transcription": model.audio_transcription,
                     "audio_transcription_realtime": model.audio_transcription_realtime,
+                    "audio_transcription_modes": model.audio_transcription_modes,
+                    "audio_transcription_context_bias": (
+                        model.audio_transcription_context_bias
+                    ),
                     "audio_speech": model.audio_speech,
                     "audio_speech_modes": model.audio_speech_modes,
                     "audio_speech_formats": model.audio_speech_formats,

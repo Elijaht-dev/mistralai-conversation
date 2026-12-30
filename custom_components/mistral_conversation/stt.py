@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import io
 import wave
-from collections.abc import AsyncIterable
+from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator
+from contextlib import suppress
 from typing import override
 
 import httpx2
@@ -14,9 +15,10 @@ from homeassistant.config_entries import ConfigSubentry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from mistralai.client.errors import MistralError, NoResponseError
+from mistralai.client.models import FileTypedDict
 from mistralai.client.types import UNSET
 
-from .api import async_transcribe_realtime
+from .api import RealtimeTranscriptionOptions, async_transcribe_realtime
 from .const import (
     CONF_TRANSCRIPTION_LANGUAGE,
     CONF_TRANSCRIPTION_MODE,
@@ -24,14 +26,61 @@ from .const import (
     MAX_STT_AUDIO_BYTES,
     REQUEST_TIMEOUT_MS,
     SUBENTRY_TYPE_STT,
+    ApiErrorKind,
+    MistralModel,
 )
 from .coordinator import MistralConfigEntry
 from .entity import MistralBaseEntity
 from .errors import RealtimeError
-from .model_catalog import resolve_transcription_transport
+from .model_catalog import (
+    TranscriptionTransport,
+    resolve_transcription_transport,
+    resolve_vocabulary_support,
+)
 from .transcription import SUPPORTED_STT_LANGUAGES, resolve_transcription_language
+from .vocabulary import collect_stt_vocabulary, has_vocabulary_enabled
 
 PARALLEL_UPDATES = 0
+
+
+class _STTAbortError(Exception):
+    """Stop a transcription locally without recording a provider failure."""
+
+
+async def _close_async_iterator(iterator: AsyncIterator[bytes]) -> None:
+    """Close an async audio iterator cleanly when aborted before upload."""
+    aclose = getattr(iterator, "aclose", None)
+    if callable(aclose):
+        with suppress(Exception):
+            await aclose()
+
+
+async def _async_prime_audio(
+    stream: AsyncIterable[bytes],
+) -> tuple[bytes, AsyncIterator[bytes]]:
+    """Consume until the first nonempty PCM chunk so empty audio skips hints."""
+    iterator = aiter(stream)
+    try:
+        async for chunk in iterator:
+            if chunk:
+                return chunk, iterator
+    except BaseException:
+        await _close_async_iterator(iterator)
+        raise
+    await _close_async_iterator(iterator)
+    return b"", iterator
+
+
+async def _prepend_audio(
+    first_chunk: bytes, remaining: AsyncIterator[bytes]
+) -> AsyncGenerator[bytes]:
+    """Replay the primed chunk once before forwarding the rest of the stream."""
+    try:
+        yield first_chunk
+        async for chunk in remaining:
+            yield chunk
+    finally:
+        await _close_async_iterator(remaining)
 
 
 async def async_setup_entry(
@@ -77,20 +126,120 @@ class MistralSTTEntity(stt.SpeechToTextEntity, MistralBaseEntity):
         if not task.cancelled() and task.exception() is not None and final.done():
             LOGGER.debug("Mistral STT connection cleanup failed after transcription")
 
+    def _resolve_fresh_vocabulary(
+        self, transport: TranscriptionTransport, *, collect: bool = True
+    ) -> tuple[str, ...] | None:
+        """Re-check entity state and live model metadata right before sending hints."""
+        if self._removing:
+            return None
+        model, known = self.coordinator.get_model_info(self.model)
+        try:
+            current_transport = resolve_transcription_transport(
+                model, known, self.subentry.data.get(CONF_TRANSCRIPTION_MODE, "auto")
+            )
+        except ValueError:
+            LOGGER.warning(
+                "Mistral STT model does not support the selected transcription mode"
+            )
+            return None
+        if current_transport != transport:
+            LOGGER.warning(
+                "Mistral STT model no longer supports the active transcription mode"
+            )
+            return None
+        if (
+            not collect
+            or not has_vocabulary_enabled(self.subentry.data)
+            or resolve_vocabulary_support(
+                model, known, transport, self.coordinator.region
+            )
+            != "supported"
+        ):
+            return ()
+        return collect_stt_vocabulary(self.coordinator.hass, self.subentry.data)
+
+    async def _async_run_realtime(
+        self,
+        stream: AsyncIterable[bytes],
+        language: str | None,
+        *,
+        should_prime: bool,
+        final: asyncio.Future[str],
+    ) -> str:
+        """Prime optional vocabulary audio and run the timed Realtime request."""
+        audio_stream = stream
+        remaining: AsyncIterator[bytes] | None = None
+
+        def _resolve_realtime_bias() -> tuple[str, ...] | None:
+            fresh = self._resolve_fresh_vocabulary("realtime")
+            if fresh is None:
+                raise _STTAbortError
+            return fresh or None
+
+        try:
+            async with asyncio.timeout(REQUEST_TIMEOUT_MS / 1000):
+                if should_prime:
+                    first_chunk, remaining = await _async_prime_audio(stream)
+                    if not first_chunk:
+                        raise _STTAbortError
+                    if len(first_chunk) > MAX_STT_AUDIO_BYTES:
+                        LOGGER.warning(
+                            "Mistral STT audio exceeded the local size limit"
+                        )
+                        raise _STTAbortError
+                    if (
+                        self._resolve_fresh_vocabulary("realtime", collect=False)
+                        is None
+                    ):
+                        raise _STTAbortError
+                    audio_stream = _prepend_audio(first_chunk, remaining)
+                return await async_transcribe_realtime(
+                    self.coordinator.client,
+                    self.model,
+                    audio_stream,
+                    options=RealtimeTranscriptionOptions(
+                        language=language,
+                        resolve_context_bias=(
+                            _resolve_realtime_bias if should_prime else None
+                        ),
+                    ),
+                    on_final=final.set_result,
+                )
+        except TimeoutError:
+            raise RealtimeError(
+                "Realtime transcription timed out", ApiErrorKind.TIMEOUT
+            ) from None
+        except OSError:
+            raise RealtimeError(
+                "Realtime audio stream failed", ApiErrorKind.CONNECTION
+            ) from None
+        except ValueError, RuntimeError:
+            raise RealtimeError("Realtime audio stream failed") from None
+        finally:
+            if remaining is not None:
+                await _close_async_iterator(remaining)
+
     async def _async_process_realtime(
-        self, stream: AsyncIterable[bytes], language: str | None
+        self,
+        stream: AsyncIterable[bytes],
+        language: str | None,
+        model: MistralModel,
+        known: bool,
     ) -> stt.SpeechResult:
         """Convert the typed provider boundary into an Assist result."""
         if self._removing:
             return stt.SpeechResult(None, stt.SpeechResultState.ERROR)
+        should_prime = (
+            has_vocabulary_enabled(self.subentry.data)
+            and resolve_vocabulary_support(
+                model, known, "realtime", self.coordinator.region
+            )
+            == "supported"
+        )
         final = asyncio.get_running_loop().create_future()
         task = asyncio.create_task(
-            async_transcribe_realtime(
-                self.coordinator.client,
-                self.model,
-                stream,
-                language=language,
-                on_final=final.set_result,
+            self._async_run_realtime(
+                stream, language, should_prime=should_prime, final=final
             )
         )
         self._realtime_tasks[task] = final
@@ -105,11 +254,15 @@ class MistralSTTEntity(stt.SpeechToTextEntity, MistralBaseEntity):
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
             raise
+        except _STTAbortError:
+            return stt.SpeechResult(None, stt.SpeechResultState.ERROR)
         except RealtimeError as err:
+            if self._removing:
+                return stt.SpeechResult(None, stt.SpeechResultState.ERROR)
             translation_key, message = await self._async_process_api_error(err)
             LOGGER.warning("Mistral STT failed (%s): %s", translation_key, message)
             return stt.SpeechResult(None, stt.SpeechResultState.ERROR)
-        self.coordinator.async_set_updated_data(self.coordinator.data or [])
+        self.coordinator.mark_connected()
         return stt.SpeechResult(text, stt.SpeechResultState.SUCCESS)
 
     @property
@@ -175,8 +328,26 @@ class MistralSTTEntity(stt.SpeechToTextEntity, MistralBaseEntity):
             LOGGER.warning("Mistral STT transcription language is invalid")
             return stt.SpeechResult(None, stt.SpeechResultState.ERROR)
         if transport == "realtime":
-            return await self._async_process_realtime(stream, language)
+            return await self._async_process_realtime(stream, language, model, known)
         return await self._async_process_batch(metadata, stream, language)
+
+    async def _async_read_batch_audio(
+        self, stream: AsyncIterable[bytes]
+    ) -> bytes | None:
+        """Buffer bounded raw PCM while stopping early on entity removal."""
+        if self._removing:
+            return None
+        audio_bytes = bytearray()
+        async for chunk in stream:
+            if self._removing:
+                return None
+            if len(audio_bytes) + len(chunk) > MAX_STT_AUDIO_BYTES:
+                LOGGER.warning("Mistral STT audio exceeded the local size limit")
+                return None
+            audio_bytes.extend(chunk)
+        if not audio_bytes or self._removing:
+            return None
+        return bytes(audio_bytes)
 
     async def _async_process_batch(
         self,
@@ -185,14 +356,12 @@ class MistralSTTEntity(stt.SpeechToTextEntity, MistralBaseEntity):
         language: str | None,
     ) -> stt.SpeechResult:
         """Wrap bounded raw Assist audio in the WAV container used by the file API."""
-        audio_bytes = bytearray()
-        async for chunk in stream:
-            if len(audio_bytes) + len(chunk) > MAX_STT_AUDIO_BYTES:
-                LOGGER.warning("Mistral STT audio exceeded the local size limit")
-                return stt.SpeechResult(None, stt.SpeechResultState.ERROR)
-            audio_bytes.extend(chunk)
+        audio_bytes = await self._async_read_batch_audio(stream)
+        if audio_bytes is None:
+            return stt.SpeechResult(None, stt.SpeechResultState.ERROR)
 
-        if not audio_bytes:
+        context_bias = self._resolve_fresh_vocabulary("batch")
+        if context_bias is None:
             return stt.SpeechResult(None, stt.SpeechResultState.ERROR)
 
         wav_buffer = io.BytesIO()
@@ -203,18 +372,30 @@ class MistralSTTEntity(stt.SpeechToTextEntity, MistralBaseEntity):
             wav_file.writeframes(audio_bytes)
 
         try:
-            response = (
-                await self.coordinator.client.audio.transcriptions.complete_async(
-                    model=self.model,
-                    file={
-                        "file_name": "home-assistant-voice.wav",
-                        "content": wav_buffer.getvalue(),
-                        "content_type": "audio/wav",
-                    },
-                    language=language if language is not None else UNSET,
-                    timeout_ms=REQUEST_TIMEOUT_MS,
+            file_payload: FileTypedDict = {
+                "file_name": "home-assistant-voice.wav",
+                "content": wav_buffer.getvalue(),
+                "content_type": "audio/wav",
+            }
+            if context_bias:
+                response = (
+                    await self.coordinator.client.audio.transcriptions.complete_async(
+                        model=self.model,
+                        file=file_payload,
+                        language=language if language is not None else UNSET,
+                        context_bias=list(context_bias),
+                        timeout_ms=REQUEST_TIMEOUT_MS,
+                    )
                 )
-            )
+            else:
+                response = (
+                    await self.coordinator.client.audio.transcriptions.complete_async(
+                        model=self.model,
+                        file=file_payload,
+                        language=language if language is not None else UNSET,
+                        timeout_ms=REQUEST_TIMEOUT_MS,
+                    )
+                )
         except (
             MistralError,
             NoResponseError,
@@ -222,11 +403,18 @@ class MistralSTTEntity(stt.SpeechToTextEntity, MistralBaseEntity):
             TimeoutError,
         ) as err:
             translation_key, message = await self._async_process_api_error(err)
-            LOGGER.warning("Mistral STT failed (%s): %s", translation_key, message)
+            if context_bias:
+                # Provider validation errors can echo submitted vocabulary terms.
+                LOGGER.warning(
+                    "Mistral STT failed (%s) while using vocabulary hints",
+                    translation_key,
+                )
+            else:
+                LOGGER.warning("Mistral STT failed (%s): %s", translation_key, message)
             return stt.SpeechResult(None, stt.SpeechResultState.ERROR)
 
         if not response.text or not response.text.strip():
             return stt.SpeechResult(None, stt.SpeechResultState.ERROR)
 
-        self.coordinator.async_set_updated_data(self.coordinator.data or [])
+        self.coordinator.mark_connected()
         return stt.SpeechResult(response.text, stt.SpeechResultState.SUCCESS)

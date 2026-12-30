@@ -1014,7 +1014,7 @@ class MistralBaseEntity(CoordinatorEntity[MistralCoordinator]):
         if error_kind in (ApiErrorKind.CONNECTION, ApiErrorKind.TIMEOUT):
             coordinator.mark_connection_error()
         else:
-            coordinator.async_set_updated_data(coordinator.data or [])
+            coordinator.mark_connected()
 
         translation_key = {
             ApiErrorKind.CONNECTION: "api_connection_error",
@@ -1109,7 +1109,7 @@ class MistralBaseEntity(CoordinatorEntity[MistralCoordinator]):
                 translation_domain=DOMAIN,
                 translation_key="empty_response",
             )
-        self.coordinator.async_set_updated_data(self.coordinator.data or [])
+        self.coordinator.mark_connected()
         return text
 
     async def _async_handle_chat_log(
@@ -1183,7 +1183,7 @@ class MistralBaseEntity(CoordinatorEntity[MistralCoordinator]):
                 request.messages.extend(_convert_chat_log_to_messages(new_contents))
 
             if not chat_log.unresponded_tool_results:
-                self.coordinator.async_set_updated_data(self.coordinator.data or [])
+                self.coordinator.mark_connected()
                 return
 
         LOGGER.warning(

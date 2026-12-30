@@ -69,6 +69,7 @@ async def exercise_realtime(hass, api, client, status):
             message = json.loads(raw)
             messages.append(message["type"])
             if message["type"] == "session.update":
+                assert message["session"]["context_bias"] == ["Klara Moreau"]
                 await socket.send(
                     json.dumps(
                         {
@@ -107,7 +108,14 @@ async def exercise_realtime(hass, api, client, status):
         )
         try:
             assert (
-                await api.async_transcribe_realtime(client, "test-model", audio())
+                await api.async_transcribe_realtime(
+                    client,
+                    "test-model",
+                    audio(),
+                    options=api.RealtimeTranscriptionOptions(
+                        context_bias=("Klara Moreau",)
+                    ),
+                )
                 == "Hello"
             )
         except api.RealtimeError:

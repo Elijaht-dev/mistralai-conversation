@@ -15,6 +15,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryError
 from mistralai.client.models import (
     AudioSpeechCapabilities,
+    AudioTranscriptionCapabilities,
     BaseModelCard,
     FTModelCard,
     ModelCapabilities,
@@ -477,6 +478,100 @@ async def test_audio_model_discovery_retains_capabilities():
     assert model.matches("voice-latest")
     assert model.audio_speech_modes == ("offline", "realtime")
     assert model.audio_speech_formats == ("mp3", "wav")
+    assert model.audio_transcription_modes is None
+    assert model.audio_transcription_context_bias is None
+
+
+async def test_audio_transcription_context_bias_metadata_tri_state() -> None:
+    """Distinguish explicit true, explicit false, omitted and null context_bias."""
+    client = MagicMock()
+    client.models.list_async = AsyncMock(
+        return_value=SimpleNamespace(
+            data=[
+                BaseModelCard(
+                    id="stt-true",
+                    audio_transcription_capabilities=(
+                        AudioTranscriptionCapabilities.model_validate(
+                            {"modes": ["offline", "realtime"], "context_bias": True}
+                        )
+                    ),
+                    capabilities=ModelCapabilities(
+                        completion_chat=False,
+                        audio_transcription=True,
+                        audio_transcription_realtime=True,
+                    ),
+                ),
+                BaseModelCard(
+                    id="stt-false",
+                    audio_transcription_capabilities=(
+                        AudioTranscriptionCapabilities.model_validate(
+                            {"modes": ["offline"], "context_bias": False}
+                        )
+                    ),
+                    capabilities=ModelCapabilities(
+                        completion_chat=False,
+                        audio_transcription=True,
+                    ),
+                ),
+                BaseModelCard(
+                    id="stt-omitted",
+                    audio_transcription_capabilities=(
+                        AudioTranscriptionCapabilities.model_validate(
+                            {"modes": ["realtime"]}
+                        )
+                    ),
+                    capabilities=ModelCapabilities(
+                        completion_chat=False,
+                        audio_transcription_realtime=True,
+                    ),
+                ),
+                BaseModelCard(
+                    id="stt-null",
+                    audio_transcription_capabilities=(
+                        AudioTranscriptionCapabilities.model_validate(
+                            {"modes": ["offline"], "context_bias": None}
+                        )
+                    ),
+                    capabilities=ModelCapabilities(
+                        completion_chat=False,
+                        audio_transcription=True,
+                    ),
+                ),
+                BaseModelCard(
+                    id="stt-missing-caps",
+                    audio_transcription_capabilities=None,
+                    capabilities=ModelCapabilities(
+                        completion_chat=False,
+                        audio_transcription=True,
+                    ),
+                ),
+                FTModelCard(
+                    id="ft:stt",
+                    job="job-id",
+                    root="stt-true",
+                    archived=False,
+                    capabilities=ModelCapabilities(
+                        completion_chat=False,
+                        audio_transcription=True,
+                    ),
+                ),
+            ]
+        )
+    )
+
+    by_id = {model.id: model for model in await async_get_models(client)}
+    assert by_id["stt-true"].audio_transcription_modes == ("offline", "realtime")
+    assert by_id["stt-true"].audio_transcription_context_bias is True
+    assert by_id["stt-false"].audio_transcription_modes == ("offline",)
+    assert by_id["stt-false"].audio_transcription_context_bias is False
+    assert by_id["stt-omitted"].audio_transcription_modes == ("realtime",)
+    assert by_id["stt-omitted"].audio_transcription_context_bias is None
+    assert by_id["stt-null"].audio_transcription_modes == ("offline",)
+    assert by_id["stt-null"].audio_transcription_context_bias is None
+    assert by_id["stt-missing-caps"].audio_transcription_modes is None
+    assert by_id["stt-missing-caps"].audio_transcription_context_bias is None
+    assert by_id["ft:stt"].audio_transcription_modes is None
+    assert by_id["ft:stt"].audio_transcription_context_bias is None
 
 
 async def test_validate_api_key_closes_client(

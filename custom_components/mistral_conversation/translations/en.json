@@ -81,6 +81,7 @@
         "model_no_reasoning": "The selected model does not advertise reasoning support.",
         "model_reasoning_effort": "This model does not support this setting. Review the Reasoning field before saving.",
         "model_temperature": "Set the temperature to 1 for Mistral 5 Nano and Flash.",
+        "model_temperature_and_reasoning": "Set Temperature to 1 and choose a supported Reasoning setting in Advanced options for Mistral 5 Nano and Flash.",
         "model_no_tools": "The selected model does not advertise function-calling support.",
         "model_no_chat": "The selected model does not support chat."
       },
@@ -92,23 +93,32 @@
         "init": {
           "data": {
             "image_model": "Model for the image-generation tool",
-            "max_tokens": "Maximum response tokens",
             "model": "Model for data tasks",
-            "name": "Name",
-            "reasoning_effort": "Reasoning",
-            "safe_prompt": "Enable Mistral safety prompt",
-            "temperature": "Temperature"
+            "name": "Name"
           },
           "data_description": {
             "image_model": "Choose the Mistral model that interprets your instructions and references, then calls the image-generation tool. This does not select the underlying image generator. The setting is independent of the data-generation model and accepts custom model IDs.",
-            "max_tokens": "Maximum tokens Mistral may generate for data and evaluation tasks. Input and output together must fit within the model's context window.",
             "model": "Choose the model for data generation and evaluation. You can enter a custom or fine-tuned model ID.",
-            "name": "Name shown for this AI Task entity in Home Assistant.",
-            "reasoning_effort": "For data and evaluation tasks. Automatic uses the provider's default. Models with fixed reasoning apply their only supported behavior when saved.",
-            "safe_prompt": "For data and evaluation tasks. Ask Mistral to inject its safety prompt before the task.",
-            "temperature": "For data and evaluation tasks. Lower values make replies more predictable. Higher values increase variation."
+            "name": "Name shown for this AI Task entity in Home Assistant."
           },
           "description": "Configure Mistral for Home Assistant AI Task. Data and evaluation tasks can use image and PDF attachments on compatible models. Evaluation requires Home Assistant 2026.11 or newer. Image tasks can use image references.",
+          "sections": {
+            "advanced": {
+              "name": "Advanced options",
+              "data": {
+                "max_tokens": "Maximum response tokens",
+                "reasoning_effort": "Reasoning",
+                "safe_prompt": "Enable Mistral safety prompt",
+                "temperature": "Temperature"
+              },
+              "data_description": {
+                "max_tokens": "Maximum tokens Mistral may generate for data and evaluation tasks. Input and output together must fit within the model's context window.",
+                "reasoning_effort": "For data and evaluation tasks. Automatic uses the provider's default. Models with fixed reasoning apply their only supported behavior when saved.",
+                "safe_prompt": "For data and evaluation tasks. Ask Mistral to inject its safety prompt before the task.",
+                "temperature": "For data and evaluation tasks. Lower values make replies more predictable. Higher values increase variation."
+              }
+            }
+          },
           "title": "Mistral AI Task"
         }
       }
@@ -125,6 +135,7 @@
         "model_no_reasoning": "The selected model does not advertise reasoning support.",
         "model_reasoning_effort": "This model does not support this setting. Review the Reasoning field before saving.",
         "model_temperature": "Set the temperature to 1 for Mistral 5 Nano and Flash.",
+        "model_temperature_and_reasoning": "Set Temperature to 1 and choose a supported Reasoning setting in Advanced options for Mistral 5 Nano and Flash.",
         "model_no_tools": "The selected model does not advertise function-calling support. Clear Home Assistant APIs or choose another model.",
         "model_no_chat": "The selected model does not support chat.",
         "model_no_web_search": "The selected model does not support Mistral's built-in web search. Choose another model or disable Web search.",
@@ -139,27 +150,36 @@
         "init": {
           "data": {
             "llm_hass_api": "Home Assistant APIs",
-            "max_tokens": "Maximum response tokens",
             "model": "Model",
             "name": "Name",
             "prompt": "Instructions",
-            "reasoning_effort": "Reasoning",
-            "safe_prompt": "Enable Mistral safety prompt",
-            "temperature": "Temperature",
             "web_search": "Web search"
           },
           "data_description": {
             "llm_hass_api": "Select the Home Assistant tool APIs the model may use. Leave empty for chat only.",
-            "max_tokens": "Maximum tokens Mistral may generate. Input and output together must fit within the model's context window.",
             "model": "Select a model returned by your account, or enter a custom or fine-tuned model ID.",
             "name": "Name shown for this conversation agent in Home Assistant.",
             "prompt": "Instructions for the model. Home Assistant templates are supported.",
-            "reasoning_effort": "Automatic uses the provider's default. Models with fixed reasoning apply their only supported behavior when saved.",
-            "safe_prompt": "Ask Mistral to inject its safety prompt before the conversation.",
-            "temperature": "Lower values are more predictable; higher values are more varied.",
-            "web_search": "Allow Mistral to search the web through the Conversations API (Global only; unavailable on EU/US endpoints). Billed separately from tokens ($30/1,000 searches for Standard, $50/1,000 for Premium). Disable Mistral safety prompt when enabled."
+            "web_search": "Allow Mistral to search the web through the Conversations API (Global only; unavailable on EU/US endpoints). Billed separately from tokens ($30/1,000 searches for Standard, $50/1,000 for Premium). Disable Mistral safety prompt in Advanced options when enabled."
           },
           "description": "Configure the Mistral model and the Home Assistant tools it can use.",
+          "sections": {
+            "advanced": {
+              "name": "Advanced options",
+              "data": {
+                "max_tokens": "Maximum response tokens",
+                "reasoning_effort": "Reasoning",
+                "safe_prompt": "Enable Mistral safety prompt",
+                "temperature": "Temperature"
+              },
+              "data_description": {
+                "max_tokens": "Maximum tokens Mistral may generate. Input and output together must fit within the model's context window.",
+                "reasoning_effort": "Automatic uses the provider's default. Models with fixed reasoning apply their only supported behavior when saved.",
+                "safe_prompt": "Ask Mistral to inject its safety prompt before the conversation.",
+                "temperature": "Lower values are more predictable; higher values are more varied."
+              }
+            }
+          },
           "title": "Mistral conversation agent"
         }
       }
@@ -179,23 +199,39 @@
         "init": {
           "data": {
             "model": "Transcription model",
-            "name": "Name",
-            "transcription_mode": "Transcription mode",
-            "transcription_language": "Transcription language"
+            "name": "Name"
           },
           "data_description": {
-            "model": "Choose a Voxtral model or enter a custom ID. New entities use Realtime 3.",
-            "name": "Name shown for this speech-to-text entity in Home Assistant.",
-            "transcription_mode": "Automatic uses known model capabilities; unknown models use Batch. Choose Batch or Realtime for a custom model.",
-            "transcription_language": "Follow the Assist pipeline language, detect it automatically, or select a fixed language. Default for transcription mode preserves existing behavior: pipeline language in Batch, automatic detection in Realtime."
+            "model": "Choose a Voxtral model or enter a custom ID. New entities use Realtime 3.1.",
+            "name": "Name shown for this speech-to-text entity in Home Assistant."
           },
           "description": "Configure Mistral transcription for Assist. Voice audio is sent to Mistral AI, during speech when using Realtime. Assist receives the final transcript when speech ends.",
+          "sections": {
+            "advanced": {
+              "name": "Advanced options",
+              "data": {
+                "assist_vocabulary": "Use Assist names and aliases",
+                "custom_vocabulary": "Custom phrases",
+                "transcription_language": "Transcription language",
+                "transcription_mode": "Transcription mode"
+              },
+              "data_description": {
+                "assist_vocabulary": "Send names and aliases of entities exposed to Assist, including automatically exposed entities, to Mistral with each supported transcription. Because Home Assistant does not identify the speaker or room during transcription, this applies to every request using this entity. When space is limited, typed phrases come first, followed by preferred entity names, then extra aliases.",
+                "custom_vocabulary": "Enter one word or phrase per line to help Mistral recognize specific names or terms. Sent to Mistral with each supported transcription. Typed phrases have priority over Assist names and aliases.",
+                "transcription_language": "Follow the Assist pipeline language, detect it automatically, or select a fixed language. Default for transcription mode preserves existing behavior: pipeline language in Batch, automatic detection in Realtime.",
+                "transcription_mode": "Automatic uses known model capabilities; unknown models use Batch. Choose Batch or Realtime for a custom model."
+              }
+            }
+          },
           "title": "Mistral speech-to-text"
         }
       },
       "error": {
         "model_no_transcription": "The selected model does not support this transcription mode.",
-        "invalid_transcription_language": "Select a supported transcription language."
+        "invalid_transcription_language": "Select a supported transcription language.",
+        "vocabulary_phrase_too_long": "Each custom phrase can be at most {maximum_bytes} bytes in UTF-8.",
+        "vocabulary_too_large": "Custom phrases together can be at most {maximum_bytes} bytes in UTF-8.",
+        "vocabulary_too_many_phrases": "Custom phrases can contain at most {maximum} unique phrases."
       }
     },
     "tts": {
@@ -208,6 +244,7 @@
       "error": {
         "target_loudness_invalid": "Choose a whole-number loudness target between -24 and -12 LUFS.",
         "model_no_speech": "The selected model does not support speech generation.",
+        "tts_option_invalid": "Select a supported synthesis mode.",
         "tts_realtime_normalization": "Disable speech normalization to use Realtime mode. Two-pass normalization requires the complete audio response.",
         "model_no_synthesis_mode": "The selected model does not support this synthesis mode."
       },
@@ -220,20 +257,29 @@
           "data": {
             "model": "Speech model",
             "name": "Name",
-            "normalize_audio": "Normalize speech loudness",
-            "target_loudness": "Target loudness (LUFS)",
-            "voice_id": "Voice",
-            "synthesis_mode": "Synthesis mode"
+            "voice_id": "Voice"
           },
           "data_description": {
             "model": "Mistral text-to-speech model ID.",
             "name": "Name shown for this text-to-speech entity in Home Assistant.",
-            "normalize_audio": "Use local FFmpeg processing to make generated speech more consistent in level. New entities enable this by default; existing entities stay unchanged until enabled.",
-            "target_loudness": "Whole-number target from -24 to -12 LUFS (default -16). Upward gain is limited to 20 dB; short or unmeasurable speech is not amplified.",
-            "voice_id": "Select a preset or saved custom Mistral voice, or enter its voice ID. Only use a cloned voice when you have the speaker's consent.",
-            "synthesis_mode": "Standard waits for the complete speech response and supports normalization. Realtime streams text and audio over a WebSocket; disable normalization. The model and voice must support this endpoint."
+            "voice_id": "Select a preset or saved custom Mistral voice, or enter its voice ID. Only use a cloned voice when you have the speaker's consent."
           },
           "description": "Configure Mistral speech generation. Text sent to this entity is processed by Mistral AI using the selected saved voice.",
+          "sections": {
+            "advanced": {
+              "name": "Advanced options",
+              "data": {
+                "normalize_audio": "Normalize speech loudness",
+                "synthesis_mode": "Synthesis mode",
+                "target_loudness": "Target loudness (LUFS)"
+              },
+              "data_description": {
+                "normalize_audio": "Use local FFmpeg processing to make generated speech more consistent in level. New entities enable this by default; existing entities stay unchanged until enabled.",
+                "synthesis_mode": "Standard waits for the complete speech response and supports normalization. Realtime streams text and audio over a WebSocket; disable normalization. The model and voice must support this endpoint.",
+                "target_loudness": "Whole-number target from -24 to -12 LUFS (default -16). Upward gain is limited to 20 dB; short or unmeasurable speech is not amplified."
+              }
+            }
+          },
           "title": "Mistral text-to-speech"
         }
       }
@@ -451,6 +497,10 @@
         }
       },
       "title": "Mistral announced deprecation of the image tool model {model} for {subentry_name}"
+    },
+    "stt_vocabulary_paused": {
+      "description": "Vocabulary hints are enabled for **{subentry_name}**, but **{model}** does not confirm vocabulary support for the active transcription mode. Transcription continues without vocabulary hints, your saved settings are kept, and vocabulary will resume automatically when a compatible model or provider support is confirmed.",
+      "title": "Speech-to-text vocabulary is paused for {subentry_name}"
     }
   },
   "selector": {

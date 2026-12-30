@@ -1,11 +1,12 @@
 """Curated model choices and endpoint selection, independent of SDK objects."""
 
-from collections.abc import Mapping
-from typing import Any, Literal
+from collections.abc import Collection, Mapping
+from typing import Any, Final, Literal
 
 from homeassistant.const import CONF_LLM_HASS_API, CONF_MODEL
 
 from .const import (
+    API_REGIONS,
     CONF_MAX_TOKENS,
     CONF_REASONING_EFFORT,
     CONF_SAFE_PROMPT,
@@ -26,8 +27,15 @@ from .reasoning import invalid_temperature, reasoning_error
 
 type TranscriptionMode = Literal["auto", "batch", "realtime"]
 type TranscriptionTransport = Literal["batch", "realtime"]
+type VocabularySupport = Literal["supported", "unsupported", "unknown"]
 type SynthesisMode = Literal["standard", "realtime"]
 type ModelUsage = Literal["chat", "image", "stt", "tts"]
+
+# Only independently live-verified (model_id, transport, region) combinations may
+# fall back here when provider discovery omits context_bias metadata.
+VERIFIED_CONTEXT_BIAS_FALLBACKS: Final[
+    frozenset[tuple[str, TranscriptionTransport, str]]
+] = frozenset()
 
 MODEL_PRESETS: dict[ModelUsage, tuple[tuple[str, str], ...]] = {
     "chat": (
@@ -158,3 +166,49 @@ def resolve_transcription_transport(
     ):
         raise ValueError("Model does not support the selected transcription mode")
     return "realtime" if mode == "realtime" else "batch"
+
+
+def resolve_vocabulary_support(
+    model: MistralModel,
+    known: bool,
+    transport: TranscriptionTransport,
+    region: str,
+    *,
+    verified_fallbacks: Collection[
+        tuple[str, TranscriptionTransport, str]
+    ] = VERIFIED_CONTEXT_BIAS_FALLBACKS,
+) -> VocabularySupport:
+    """Distinguish confirmed support, explicit refusal and unknown capability."""
+    if region not in API_REGIONS:
+        return "unsupported"
+
+    provider_mode = "offline" if transport == "batch" else "realtime"
+    if known:
+        supports_transport = (
+            model.audio_transcription_realtime
+            if transport == "realtime"
+            else model.audio_transcription
+        )
+        mode_mismatch = (
+            model.audio_transcription_modes is not None
+            and provider_mode not in model.audio_transcription_modes
+        )
+        if (
+            not supports_transport
+            or mode_mismatch
+            or model.audio_transcription_context_bias is False
+        ):
+            return "unsupported"
+        if model.audio_transcription_context_bias is True:
+            return "supported"
+
+    candidates = (model.id, *model.aliases) if known else (model.id,)
+    folded = {candidate.casefold() for candidate in candidates}
+    if any(
+        fb_transport == transport
+        and fb_region == region
+        and fb_model.casefold() in folded
+        for fb_model, fb_transport, fb_region in verified_fallbacks
+    ):
+        return "supported"
+    return "unknown"

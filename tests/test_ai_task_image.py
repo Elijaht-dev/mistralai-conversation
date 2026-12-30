@@ -131,10 +131,12 @@ async def test_regional_account_preserves_hidden_image_model(
         hass, subentry.subentry_id
     )
     assert CONF_IMAGE_MODEL not in result["data_schema"].schema
-    data = dict(subentry.data)
-    data.pop(CONF_IMAGE_MODEL)
     result = await hass.config_entries.subentries.async_configure(
-        result["flow_id"], {CONF_NAME: subentry.title, **data}
+        result["flow_id"],
+        {
+            CONF_NAME: subentry.title,
+            CONF_MODEL: subentry.data[CONF_MODEL],
+        },
     )
     await hass.async_block_till_done()
     assert result["reason"] == "reconfigure_successful"

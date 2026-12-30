@@ -10,7 +10,10 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from mistralai.client.models import Security
 
-from custom_components.mistral_conversation.api import async_transcribe_realtime
+from custom_components.mistral_conversation.api import (
+    RealtimeTranscriptionOptions,
+    async_transcribe_realtime,
+)
 from custom_components.mistral_conversation.const import (
     REALTIME_STT_MODEL,
     ApiErrorKind,
@@ -230,7 +233,10 @@ async def test_realtime_language_acknowledged_before_audio(transport, acknowledg
     if acknowledged == "fr":
         assert (
             await async_transcribe_realtime(
-                client, REALTIME_STT_MODEL, audio(b"ab"), language="fr"
+                client,
+                REALTIME_STT_MODEL,
+                audio(b"ab"),
+                options=RealtimeTranscriptionOptions(language="fr"),
             )
             == "Hello"
         )
@@ -238,13 +244,127 @@ async def test_realtime_language_acknowledged_before_audio(transport, acknowledg
     else:
         with pytest.raises(RealtimeError, match="configuration"):
             await async_transcribe_realtime(
-                client, REALTIME_STT_MODEL, audio(b"ab"), language="fr"
+                client,
+                REALTIME_STT_MODEL,
+                audio(b"ab"),
+                options=RealtimeTranscriptionOptions(language="fr"),
             )
         assert [message["type"] for message in socket.sent] == ["session.update"]
         assert not socket.audio_sent.is_set()
     assert socket.sent[0]["session"]["language"] == "fr"
     assert socket.sent[0]["session"]["target_streaming_delay_ms"] == 720
     assert socket.closed
+
+
+async def test_realtime_context_bias_sent_before_audio_and_never_logged(
+    transport, caplog
+):
+    """Vocabulary hints serialize via the SDK before audio and never appear in logs."""
+    client, socket, _ = transport
+    secret_terms = ("Klara Moreau", "Café-Théâtre")
+    created = socket.recv.return_value
+    updated = json.loads(created)
+    updated["type"] = "session.updated"
+    updated["session"]["target_streaming_delay_ms"] = 720
+    updated["session"]["language"] = "fr"
+    socket.recv.side_effect = [created, json.dumps(updated)]
+
+    with caplog.at_level(
+        logging.DEBUG, logger="custom_components.mistral_conversation"
+    ):
+        result = await async_transcribe_realtime(
+            client,
+            REALTIME_STT_MODEL,
+            audio(b"ab"),
+            options=RealtimeTranscriptionOptions(
+                language="fr", context_bias=secret_terms
+            ),
+        )
+
+    assert result == "Hello"
+    assert [message["type"] for message in socket.sent] == [
+        "session.update",
+        "input_audio.append",
+        "input_audio.flush",
+        "input_audio.end",
+    ]
+    assert socket.sent[0]["session"]["context_bias"] == list(secret_terms)
+    assert socket.sent[0]["session"]["language"] == "fr"
+    assert socket.sent[0]["session"]["target_streaming_delay_ms"] == 720
+    assert "vocabulary_count=2" in caplog.text
+    for term in secret_terms:
+        assert term not in caplog.text
+    assert socket.closed
+
+
+async def test_realtime_omits_context_bias_when_empty(transport, caplog):
+    """Empty or absent context_bias is omitted from the session.update payload."""
+    client, socket, _ = transport
+    with caplog.at_level(
+        logging.DEBUG, logger="custom_components.mistral_conversation"
+    ):
+        assert (
+            await async_transcribe_realtime(
+                client,
+                REALTIME_STT_MODEL,
+                audio(b"ab"),
+                options=RealtimeTranscriptionOptions(context_bias=()),
+            )
+            == "Hello"
+        )
+    assert "context_bias" not in socket.sent[0]["session"]
+    assert "vocabulary_count=0" in caplog.text
+    assert socket.closed
+
+
+async def test_realtime_provider_error_never_leaks_echoed_vocabulary(transport, caplog):
+    """Rejected biased Realtime sessions keep echoed vocabulary out of logs/errors."""
+    client, socket, _ = transport
+    secret = "Secret-Realtime-Phrase-42"
+    created = socket.recv.return_value
+    socket.recv.side_effect = [
+        created,
+        json.dumps(
+            {
+                "type": "error",
+                "error": {"code": 422, "message": f"Invalid bias term {secret}"},
+            }
+        ),
+    ]
+    with (
+        caplog.at_level(logging.DEBUG, logger="custom_components.mistral_conversation"),
+        pytest.raises(RealtimeError) as caught,
+    ):
+        await async_transcribe_realtime(
+            client,
+            REALTIME_STT_MODEL,
+            audio(b"ab"),
+            options=RealtimeTranscriptionOptions(context_bias=(secret,)),
+        )
+    assert secret not in str(caught.value)
+    assert secret not in caplog.text
+    assert [message["type"] for message in socket.sent] == ["session.update"]
+    assert socket.closed
+
+
+async def test_realtime_unrecognized_event_type_never_logged_verbatim(
+    transport, caplog
+):
+    """Unrecognized lowercase event type names are redacted as <unrecognized>."""
+    client, socket, _ = transport
+    secret_event_type = "secret_household_term"
+    created = socket.recv.return_value
+    socket.recv.side_effect = [
+        created,
+        json.dumps({"type": secret_event_type}),
+    ]
+    with (
+        caplog.at_level(logging.DEBUG, logger="custom_components.mistral_conversation"),
+        pytest.raises(RealtimeError, match="configuration"),
+    ):
+        await async_transcribe_realtime(client, REALTIME_STT_MODEL, audio(b"ab"))
+    assert "raw_type=<unrecognized>" in caplog.text
+    assert secret_event_type not in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -388,3 +508,51 @@ async def test_stt_debug_logs_record_safe_failure_metadata(transport, caplog):
     assert "reason=unexpected_event" in caplog.text
     assert "error_code=422" in caplog.text
     assert "private-detail" not in caplog.text
+
+
+async def test_realtime_stt_resolves_context_bias_after_session_created(transport):
+    """Dynamic bias callback runs after session.created and before session.update."""
+    client, socket, _ = transport
+    created = socket.recv.return_value
+    handshake = json.loads(created)
+    updated = json.dumps(
+        {
+            **handshake,
+            "type": "session.updated",
+            "session": {
+                **handshake["session"],
+                "language": "fr",
+                "target_streaming_delay_ms": 720,
+            },
+        }
+    )
+    events: list[str] = []
+    calls = 0
+
+    async def recv():
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            events.append("session.created")
+            return created
+        return updated
+
+    socket.recv.side_effect = recv
+
+    def resolve_bias():
+        events.append("resolve_bias")
+        return ("Klara Moreau",)
+
+    text = await async_transcribe_realtime(
+        client,
+        REALTIME_STT_MODEL,
+        audio(b"ab"),
+        options=RealtimeTranscriptionOptions(
+            language="fr",
+            resolve_context_bias=resolve_bias,
+        ),
+    )
+    assert text == "Hello"
+    assert events == ["session.created", "resolve_bias"]
+    updates = [m for m in socket.sent if m["type"] == "session.update"]
+    assert updates[0]["session"]["context_bias"] == ["Klara Moreau"]

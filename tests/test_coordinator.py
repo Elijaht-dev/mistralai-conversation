@@ -172,6 +172,31 @@ def test_exact_model_id_wins_over_another_models_alias(
     assert coordinator.get_model_info("magistral-small-latest") == (magistral, True)
 
 
+def test_coordinator_exposes_region_and_transcription_bias_lookup(
+    hass: HomeAssistant,
+) -> None:
+    """Coordinator exposes the account region and resolves STT bias metadata."""
+    entry = MockConfigEntry(
+        domain="mistral_conversation",
+        data={"api_key": "test-api-key", "region": "eu"},
+    )
+    coordinator = MistralCoordinator(hass, entry)
+    stt_model = MistralModel(
+        id="voxtral-mini-transcribe-3-1",
+        aliases=("voxtral-mini-transcribe-latest",),
+        audio_transcription=True,
+        audio_transcription_modes=("offline",),
+        audio_transcription_context_bias=True,
+    )
+    coordinator.async_set_updated_data([stt_model])
+
+    assert coordinator.region == "eu"
+    resolved, known = coordinator.get_model_info("VOXTRAL-MINI-TRANSCRIBE-LATEST")
+    assert known
+    assert resolved.audio_transcription_context_bias is True
+    assert resolved.audio_transcription_modes == ("offline",)
+
+
 def test_mark_connection_error_and_restore(
     hass: HomeAssistant,
     mock_config_entry: MockConfigEntry,
@@ -193,6 +218,29 @@ def test_mark_connection_error_and_restore(
     assert coordinator.last_update_success
     assert coordinator.update_interval == UPDATE_INTERVAL_CONNECTED
     remove_listener()
+
+
+def test_mark_connected_does_not_defer_discovery_when_already_healthy(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    model: MistralModel,
+) -> None:
+    """Ordinary successful requests must not reset the 12-hour discovery timer."""
+    coordinator = MistralCoordinator(hass, mock_config_entry)
+    coordinator.async_set_updated_data([model])
+
+    with patch.object(coordinator, "async_set_updated_data") as set_updated:
+        coordinator.mark_connected()
+    set_updated.assert_not_called()
+
+    # After a connection outage, mark_connected restores availability immediately.
+    coordinator.mark_connection_error()
+    assert not coordinator.last_update_success
+    assert coordinator.update_interval == UPDATE_INTERVAL_DISCONNECTED
+
+    coordinator.mark_connected()
+    assert coordinator.last_update_success
+    assert coordinator.update_interval == UPDATE_INTERVAL_CONNECTED
 
 
 async def test_close_delegates_to_api_helper(

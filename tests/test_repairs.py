@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from homeassistant.components import repairs
@@ -17,6 +17,8 @@ from homeassistant.setup import async_setup_component
 
 from custom_components.mistral_conversation import async_remove_entry
 from custom_components.mistral_conversation.const import (
+    CONF_ASSIST_VOCABULARY,
+    CONF_CUSTOM_VOCABULARY,
     CONF_IMAGE_MODEL,
     DEFAULT_IMAGE_MODEL,
     DEFAULT_STT_MODEL,
@@ -274,3 +276,90 @@ async def test_repair_target_was_removed(
         await flow.async_step_init()
 
     assert error.value.translation_key == "subentry_not_found"
+
+
+async def test_stt_deprecation_repair_updates_vocabulary_warning_independently(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_init_component: MagicMock,
+    issue_registry: ir.IssueRegistry,
+) -> None:
+    """Replacing a deprecated STT model reevaluates paused vocabulary automatically."""
+    assert await async_setup_component(hass, repairs.DOMAIN, {})
+    manager = repairs.repairs_flow_manager(hass)
+    assert manager is not None
+
+    entry = mock_config_entry
+    stt_subentry = next(
+        item
+        for item in entry.subentries.values()
+        if item.subentry_type == SUBENTRY_TYPE_STT
+    )
+    hass.config_entries.async_update_subentry(
+        entry,
+        stt_subentry,
+        data={
+            **stt_subentry.data,
+            CONF_CUSTOM_VOCABULARY: "Klara Moreau",
+            CONF_ASSIST_VOCABULARY: True,
+        },
+    )
+    await hass.async_block_till_done()
+
+    replacement = "voxtral-mini-transcribe-3-1"
+    entry.runtime_data.async_set_updated_data(
+        [
+            MistralModel(
+                id=DEFAULT_STT_MODEL,
+                deprecation=DEPRECATION,
+                replacement_model=replacement,
+                audio_transcription=True,
+                audio_transcription_modes=("offline",),
+                audio_transcription_context_bias=False,
+                completion_chat=False,
+            ),
+            MistralModel(
+                id=replacement,
+                audio_transcription=True,
+                audio_transcription_modes=("offline",),
+                audio_transcription_context_bias=True,
+                completion_chat=False,
+            ),
+        ]
+    )
+
+    deprecated_id = f"model_deprecated_{stt_subentry.subentry_id}"
+    paused_id = f"stt_vocabulary_paused_{stt_subentry.subentry_id}"
+    assert issue_registry.async_get_issue(DOMAIN, deprecated_id) is not None
+    assert issue_registry.async_get_issue(DOMAIN, paused_id) is not None
+
+    # Paused vocabulary is a warning, not a deprecation fix flow.
+    with pytest.raises(HomeAssistantError) as err:
+        await async_create_fix_flow(hass, paused_id, {})
+    assert err.value.translation_key == "unknown_issue_id"
+
+    # Completing the deprecation repair switches to the supported model and
+    # reload discovery clears both issues while retaining vocabulary settings.
+    replacement_model = MistralModel(
+        id=replacement,
+        audio_transcription=True,
+        audio_transcription_modes=("offline",),
+        audio_transcription_context_bias=True,
+        completion_chat=False,
+    )
+    form = await manager.async_init(DOMAIN, data={"issue_id": deprecated_id})
+    with patch(
+        "custom_components.mistral_conversation.coordinator.async_get_models",
+        new_callable=AsyncMock,
+        return_value=[replacement_model],
+    ):
+        result = await manager.async_configure(
+            form["flow_id"], {CONF_MODEL: replacement}
+        )
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        await hass.async_block_till_done()
+    assert stt_subentry.data[CONF_MODEL] == replacement
+    assert stt_subentry.data[CONF_CUSTOM_VOCABULARY] == "Klara Moreau"
+    assert stt_subentry.data[CONF_ASSIST_VOCABULARY] is True
+    assert issue_registry.async_get_issue(DOMAIN, deprecated_id) is None
+    assert issue_registry.async_get_issue(DOMAIN, paused_id) is None

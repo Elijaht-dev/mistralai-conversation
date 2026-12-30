@@ -51,6 +51,12 @@ TTS derive their WebSocket hosts from that client. An invalid server value
 stops client creation. Regional failures never trigger a retry on Global.
 Configuration migration 1.9 materializes `web_search: "off"` for existing
 Conversation subentries while preserving any explicit saved value.
+Configuration migration 1.10 materializes `custom_vocabulary: ""` and
+`assist_vocabulary: False` for existing STT subentries only, preserving
+explicit values, subentry IDs and non-STT subentries. All four entity config
+forms group less common controls inside a collapsed `advanced` section while
+persisting flat subentry data, preserving omitted sections and expanding
+`advanced` automatically on nested validation errors.
 
 ### Models, conversation and tools
 
@@ -150,6 +156,32 @@ tags. Invalid saved language settings fail before reading audio. Realtime sends 
 language through the SDK session update and requires acknowledgement of a pinned
 language before uploading audio; missing or mismatched values close the request.
 
+STT model discovery parses `BaseModelCard.audio_transcription_capabilities`
+using Pydantic `model_fields_set` so an omitted or null `context_bias` stays
+unknown rather than collapsing to the SDK's `False` default. Vocabulary hints
+(`context_bias`) are sent only when enabled and support is confirmed for the
+active model, transport mode and account region. Explicit negative capabilities
+always override any fallback; missing metadata pauses vocabulary until confirmed.
+Paused STT entities keep transcription working without hints, skip Assist
+exposure lookups, retain saved settings and raise one non-fixable warning issue
+per affected entity (`stt_vocabulary_paused_<subentry_id>`), updated on setup,
+reconfiguration, model replacement and discovery refresh, independent of model
+deprecation repairs.
+
+When vocabulary is enabled and supported, typed custom phrases are normalized
+and validated against local safeguards (256 unique phrases, 256 UTF-8 bytes per
+phrase, 8 KiB total). When the Assist switch is enabled, current Assist exposure
+(`async_should_expose`) and ordered aliases (`intent.async_get_entity_aliases`
+with `allow_empty=True`) are collected freshly right before sending hints,
+skipping disabled, unexposed, stale, cleared-alias and ID-only registry-less
+entities. Deduplication compares NFKC-normalized casefolded keys while keeping
+original spelling, prioritizing custom phrases, then preferred entity names,
+then extra aliases in a stable order; oversized automatic phrases are skipped so
+smaller eligible phrases still fit. Empty or paused lists omit `context_bias`
+from both Batch file requests and Realtime pre-audio `session.update` messages.
+Provider failures on biased requests retain error classification without
+retrying across modes or regions and keep provider text out of logs and errors.
+
 TTS normalization measures provider WAV audio and applies a second FFmpeg pass.
 Gain and peaks are bounded; silence and short/unmeasurable clips are not
 amplified. Audio stays in process pipes. Timeout, cancellation and unload reap
@@ -235,9 +267,12 @@ schedule discovery recovery; validation and rate-limit errors do not mark the
 account offline.
 
 Empty streams, explicit stream errors, unsupported content, malformed media and
-exceeded limits fail closed. Diagnostics redact credentials, prompts and voice
-IDs. Integration traces exclude prompt, attachment and audio content and signed
-storage URLs. Provider error text is bounded and normalized. See
+exceeded limits fail closed. Diagnostics redact credentials, prompts, voice IDs
+and custom STT phrases. Integration traces and integration-owned logs exclude
+prompt, attachment, audio, vocabulary, unrecognized protocol event strings and
+signed storage URL content (keep third-party SDK and WebSocket transport debug
+loggers disabled in normal operation). Provider error text is bounded and
+normalized, and omitted from biased STT failure logs. See
 [SECURITY.md](SECURITY.md) for deployment guidance and private vulnerability
 reporting.
 
@@ -250,6 +285,7 @@ reporting.
 | Attachments | 10 files, 20 MiB each |
 | Generated image | 20 MiB; 2,048-token text-output limit |
 | STT input / TTS output | 25 MiB per request |
+| STT vocabulary hints | 256 unique phrases, 256 UTF-8 bytes per phrase, 8 KiB total (local safeguard) |
 | TTS input text | 5,000 characters |
 | Setup / provider request timeout | 10 / 300 seconds |
 | Realtime / image generation and download | 300-second overall deadline |
@@ -282,6 +318,62 @@ checksum-verified libjpeg-turbo 3.2.1. Setup and commands are in
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Recorded validation
+
+### Version 1.7.0 validation
+
+Automated validation completed on 2026-12-30 under Python 3.14.7 with Mistral
+SDK 3.11.0. Ruff formatting and lint, strict mypy on the primary baseline,
+dependency checks, English/French translation parity and offline HACS
+validation passed.
+
+| Home Assistant | Tests passed / skipped | Total coverage | Branch coverage |
+| --- | --- | --- | --- |
+| 2026.12.3 | 976 / 0 | 95.84% | 92.57% |
+| 2026.10.4 | 933 / 43 | 93.77% | 90.39% |
+| 2026.7.4 | 933 / 43 | 93.85% | 90.47% |
+
+Older HA baselines skip the 43 AI Task evaluation tests because that API
+requires HA 2026.11. Automated suites cover tri-state `context_bias` capability
+discovery (`model_fields_set`), Batch multipart serialization and Realtime
+post-`session.created` vocabulary resolution, priming cancellation/timeout and
+iterator cleanup, Assist exposure/alias collection and NFKC deduplication,
+local phrase/byte limits, automatic pause/recovery warnings and unload
+cleanup, `coordinator.mark_connected()`, migration 1.10, diagnostics redaction,
+and collapsed **Advanced options** forms with simultaneous error surfacing
+across Account and all four entity types.
+
+Live and UI verification covered:
+
+- **Home Assistant 2026.12.4 (Global, backed up with SHA-256 rollback)**: all
+  29 candidate runtime files matched by SHA-256, `ha core check` and full
+  restart succeeded, migration `1.9 -> 1.10` materialized `custom_vocabulary`
+  and `assist_vocabulary` on the STT subentry only while preserving all four
+  subentries and byte-identical Assist pipelines, with zero integration
+  warnings, errors, blocking calls or repair issues.
+- **Live Mistral `/v1/models` and Batch `context_bias` A/B**: Global, EU and US
+  model discovery confirmed `context_bias: true` on Voxtral 3 and 3.1 Batch and
+  Realtime models and `context_bias: false` on Realtime `2602`/latest aliases.
+  With synthetic French audio, Batch transcription without hints misheard the
+  invented term `Kalyndor` as `Calendar`/`calendar`, whereas Batch with
+  `context_bias` transcribed `Kalyndor` and `Zephira` accurately on Global
+  (`voxtral-mini-transcribe-3-1` and `voxtral-small-transcribe-3-1`), EU and US
+  (`voxtral-mini-transcribe-3-1`), with zero false substitutions on an ordinary
+  command and HTTP 200 acceptance up to 256 phrases (8,397 UTF-8 bytes) and
+  comma/accented phrases. The instance was restored to its byte-identical 1.6.0
+  state afterwards.
+- **Home Assistant 2026.11.1 UI checks (English and French, simulated provider
+  responses)**: verified Account setup and all four entity forms (Conversation,
+  AI Task, STT, TTS) collapsed by default, basic setup without opening
+  **Advanced options**, collapsed preservation on rename, explicit clearing of
+  custom phrases, instructions and Assist APIs across validation errors,
+  visible error display and automatic expansion for single and simultaneous
+  errors, `stt_vocabulary_paused` warnings and automatic recovery in Repairs,
+  and diagnostics redaction.
+
+Live Realtime 3.1 WebSocket `context_bias` sessions, live in-HA Assist STT
+entity execution (rename/unexpose round trips), a full repeat of the
+non-STT live smoke matrix from 1.6.0, and physical microphones, satellites and
+speakers were not tested directly for this release.
 
 ### Version 1.6.0 validation
 

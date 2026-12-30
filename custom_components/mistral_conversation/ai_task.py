@@ -206,7 +206,7 @@ class MistralAITaskEntity(ai_task.AITaskEntity, MistralBaseEntity):
                 translation_key="image_generation_error",
             ) from None
 
-        self.coordinator.async_set_updated_data(self.coordinator.data or [])
+        self.coordinator.mark_connected()
         return ai_task.GenImageTaskResult(
             conversation_id=chat_log.conversation_id,
             image_data=result.data,

@@ -172,11 +172,21 @@ def mock_realtime_connect():
     """Mock socket establishment while keeping SDK audio/event handling real."""
 
     @asynccontextmanager
-    async def connect(client, model, *, language=None):
+    async def connect(client, model, options=None):
         connection = await client.audio.realtime.connect(model=model)
         try:
-            if language is not None:
-                await connection.update_session(language=language)
+            language = options.language if options is not None else None
+            raw_bias = (
+                options.resolve_context_bias()
+                if options is not None and options.resolve_context_bias is not None
+                else (options.context_bias if options is not None else None)
+            )
+            context_bias = list(raw_bias) if raw_bias else None
+            if language is not None or context_bias is not None:
+                await connection.update_session(
+                    language=language,
+                    context_bias=context_bias,
+                )
             yield connection
         finally:
             await connection.close()

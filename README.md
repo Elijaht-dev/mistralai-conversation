@@ -2,7 +2,7 @@
 
 [![Validate](https://github.com/Elijaht-dev/mistralai-conversation/actions/workflows/validate.yml/badge.svg)](https://github.com/Elijaht-dev/mistralai-conversation/actions/workflows/validate.yml)
 [![Home Assistant 2026.7.4+](https://img.shields.io/badge/Home%20Assistant-2026.7.4%2B-41BDF5.svg)](https://www.home-assistant.io/)
-[![Mistral SDK 3.11.0](https://img.shields.io/badge/mistralai-3.11.0-FA520F.svg)](https://pypi.org/project/mistralai/)
+[![Mistral SDK 3.12.0](https://img.shields.io/badge/mistralai-3.12.0-FA520F.svg)](https://pypi.org/project/mistralai/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Open your Home Assistant instance and add this repository to HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=Elijaht-dev&repository=mistralai-conversation&category=integration)
 
@@ -302,9 +302,20 @@ This Batch mode processes one Assist recording per request.
 Each STT entity has a **Transcription language** setting for both modes under
 **Advanced options**. New entities **Follow Assist pipeline** by default. Choose
 **Automatic detection** to let Voxtral detect the spoken language, or select a
-fixed language to override the pipeline language. Assist accepts both short
-codes and regional tags for supported languages. For example, `de` and `de-DE`
-both send `de` to Voxtral.
+fixed language to override the pipeline language. Supported Assist languages
+adapt automatically to the selected model: provider discovery metadata takes
+precedence during the 12-hour model refresh, followed by documented model
+capabilities and a conservative fallback for undocumented or custom models.
+Supported base codes expand automatically to recognized compatible regional
+Assist tags using a pinned offline Unicode CLDR 49.0.0 index (for example, `en`
+accepts `en-GB` and `en-US`, and `pl` accepts `pl-PL`, while explicit region or
+script restrictions and the `zh`/`yue` boundary are preserved).
+
+For custom or undocumented models without a published language list, expand
+**Advanced options → Additional language codes** to add comma-separated base
+codes bound to that entity's model, region and mode. Mistral may reject an
+unverified language, and published model metadata takes precedence when it
+becomes available.
 
 Existing entities keep **Default for transcription mode**: pipeline language in
 Batch and automatic detection in Realtime. This choice remains available until
@@ -356,8 +367,18 @@ capability restrictions.
 ### Text-to-speech
 
 TTS supports MP3, Opus, FLAC, WAV and raw PCM. Select a preset or saved custom
-voice, or enter its ID. Synthesis mode, speech loudness normalization and target
-loudness live under **Advanced options**.
+voice, or enter its ID. Synthesis mode, optional additional language codes for
+undocumented models, speech loudness normalization and target loudness live
+under **Advanced options**.
+
+Supported Assist languages adapt to the selected TTS model (39 documented base
+languages on Voxtral Mini TTS 3.0 and 3.1, and 9 documented languages on legacy
+`voxtral-mini-tts-2603`, expanded to compatible regional tags such as `en-GB`
+and `pl-PL`). Custom or undocumented TTS models without a documented language
+list start with the conservative 9-language fallback and can be extended under
+**Advanced options → Additional language codes**. Regional Assist tags keep your
+selected voice unchanged; the text guides the spoken language and the voice
+determines the accent.
 
 Each TTS entity has an explicit **Synthesis mode** under **Advanced options**:
 
@@ -412,6 +433,35 @@ Normalization errors return a translated error. Processing limits are listed
 in [QUALITY.md](QUALITY.md#limits).
 The existing two-pass normalization requires the full clip and is available in
 Standard mode. Dynamic normalization during Realtime playback is not included.
+
+### Token usage attributes
+
+Each Conversation, AI Task, STT and TTS entity exposes four state attributes
+directly on the existing entity (no extra sensor entities are added):
+
+- `last_input_tokens` and `last_output_tokens`: provider-reported token counts
+  for the latest completed request across all Mistral calls in that request
+  (for example, summing all tool-calling rounds). Reset to `null` after an
+  integration reload (including subentry reconfiguration) or Home Assistant
+  restart until a new request completes.
+- `total_input_tokens` and `total_output_tokens`: cumulative confirmed totals
+  persisted across Home Assistant restarts in Home Assistant storage (containing
+  only identifiers and counters, removed when the entity or account is deleted).
+
+Only tokens explicitly reported by Mistral are counted; missing fields are never
+estimated locally and are distinguished from explicit zeros. If any call in a
+request omits a direction, that direction's `last_*` attribute is `null` while
+confirmed counts from other calls are still added once to `total_*`, making
+totals a confirmed lower bound. Cached input is already included in input
+tokens, and web-search connector tokens remain separate. For STT, explicitly
+reported `prompt_tokens` and `prompt_tokens_details.audio_tokens` are summed
+for complete input; when a Realtime STT response reports text `prompt_tokens`
+without `prompt_tokens_details.audio_tokens`, `last_input_tokens` stays `null`
+because audio input is unconfirmed while the confirmed text count is still added
+to `total_input_tokens`. For TTS, Mistral reports generated audio samples rather than
+tokens under `completion_tokens` and does not confirm a token unit for speech
+input, so TTS token attributes remain `null` until provider token counts are
+confirmed; Home Assistant TTS cache hits leave counters unchanged.
 
 ## Data and control
 

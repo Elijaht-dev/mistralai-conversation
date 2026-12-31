@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import asyncio
-from collections.abc import Coroutine
 from json import JSONDecodeError
 from pathlib import Path
-from typing import Any, override
+from typing import override
 
 import httpx2
 from homeassistant.components import ai_task, conversation
@@ -34,7 +32,8 @@ from .evaluation import (
     evaluation_user_content,
     parse_evaluation_response,
 )
-from .image import ImageGenerationError, async_generate_image
+from .image import ImageGenerationError, async_generate_image, capture_image_usage
+from .usage import RequestUsageAccumulator
 
 PARALLEL_UPDATES = 0
 
@@ -78,27 +77,6 @@ class MistralAITaskEntity(ai_task.AITaskEntity, MistralBaseEntity):
             if isinstance(configured_model, str) and configured_model
             else DEFAULT_IMAGE_MODEL
         )
-        self._active_tasks: set[asyncio.Task[object]] = set()
-        self._unloading = False
-
-    @override
-    async def async_will_remove_from_hass(self) -> None:
-        """Finish cancelling requests before the shared SDK client closes."""
-        self._unloading = True
-        tasks = tuple(self._active_tasks)
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-        await super().async_will_remove_from_hass()
-
-    async def _async_track_request[T](self, operation: Coroutine[Any, Any, T]) -> T:
-        """Await a request and keep it visible to entity unload."""
-        request = asyncio.create_task(operation)
-        self._active_tasks.add(request)
-        try:
-            return await request
-        finally:
-            self._active_tasks.discard(request)
 
     @override
     async def _async_evaluate(
@@ -109,7 +87,10 @@ class MistralAITaskEntity(ai_task.AITaskEntity, MistralBaseEntity):
             raise HomeAssistantError(
                 translation_domain=DOMAIN, translation_key="evaluation_error"
             )
-        return await self._async_track_request(self._async_run_evaluation(task))
+        return await self._async_track_request(
+            self._async_run_evaluation(task),
+            unloading_error_key="evaluation_error",
+        )
 
     async def _async_run_evaluation(
         self, task: ai_task.EvaluationTask
@@ -146,7 +127,8 @@ class MistralAITaskEntity(ai_task.AITaskEntity, MistralBaseEntity):
                 translation_key="image_generation_error",
             )
         return await self._async_track_request(
-            self._async_run_image_task(task, chat_log)
+            self._async_run_image_task(task, chat_log),
+            unloading_error_key="image_generation_error",
         )
 
     async def _async_run_image_task(
@@ -172,15 +154,19 @@ class MistralAITaskEntity(ai_task.AITaskEntity, MistralBaseEntity):
                 translation_key="model_no_vision",
                 translation_placeholders={"model": self._image_model},
             )
+        accumulator = RequestUsageAccumulator()
+        called_provider = False
         try:
             image_urls = await async_prepare_image_attachments(self.hass, attachments)
-            result = await async_generate_image(
-                self.hass,
-                self.coordinator.client,
-                self._image_model,
-                task.instructions,
-                image_urls,
-            )
+            called_provider = True
+            with capture_image_usage(accumulator.record_call):
+                result = await async_generate_image(
+                    self.hass,
+                    self.coordinator.client,
+                    self._image_model,
+                    task.instructions,
+                    image_urls,
+                )
         except ImageGenerationError as err:
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
@@ -205,6 +191,11 @@ class MistralAITaskEntity(ai_task.AITaskEntity, MistralBaseEntity):
                 translation_domain=DOMAIN,
                 translation_key="image_generation_error",
             ) from None
+        finally:
+            if called_provider:
+                if not accumulator.has_activity:
+                    accumulator.record_call(None)
+                self._commit_request_usage(accumulator)
 
         self.coordinator.mark_connected()
         return ai_task.GenImageTaskResult(
@@ -215,6 +206,16 @@ class MistralAITaskEntity(ai_task.AITaskEntity, MistralBaseEntity):
 
     @override
     async def _async_generate_data(
+        self,
+        task: ai_task.GenDataTask,
+        chat_log: conversation.ChatLog,
+    ) -> ai_task.GenDataTaskResult:
+        """Supervise structured or unstructured data generation across unload."""
+        return await self._async_track_request(
+            self._async_run_generate_data(task, chat_log)
+        )
+
+    async def _async_run_generate_data(
         self,
         task: ai_task.GenDataTask,
         chat_log: conversation.ChatLog,

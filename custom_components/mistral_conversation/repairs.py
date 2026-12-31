@@ -18,6 +18,7 @@ from homeassistant.helpers.selector import (
 from .const import (
     CONF_IMAGE_MODEL,
     CONF_SYNTHESIS_MODE,
+    CONF_TRANSCRIPTION_LANGUAGE,
     CONF_TRANSCRIPTION_MODE,
     DOMAIN,
     SUBENTRY_TYPE_AI_TASK,
@@ -26,7 +27,8 @@ from .const import (
     SUBENTRY_TYPE_TTS,
     MistralModel,
 )
-from .coordinator import MistralConfigEntry
+from .coordinator import MistralConfigEntry, MistralCoordinator
+from .languages import LanguageScope, resolve_model_languages
 from .model_catalog import (
     resolve_transcription_transport,
     speech_model_error,
@@ -40,27 +42,58 @@ else:
     import voluptuous as vol
 
 
+def _stt_compatible(
+    subentry: ConfigSubentry,
+    model: MistralModel,
+    known: bool,
+    region: str,
+) -> bool:
+    """Validate transport and saved fixed/pipeline language on a replacement."""
+    try:
+        transport = resolve_transcription_transport(
+            model, known, subentry.data.get(CONF_TRANSCRIPTION_MODE, "auto")
+        )
+    except ValueError:
+        return False
+    # Do not carry any saved override bound to the deprecated model onto
+    # candidate replacements.
+    resolved = resolve_model_languages(
+        model,
+        known,
+        LanguageScope(
+            model.id,
+            region,
+            "stt_realtime" if transport == "realtime" else "stt_batch",
+        ),
+    )
+    selection = subentry.data.get(CONF_TRANSCRIPTION_LANGUAGE, "legacy")
+    if selection == "legacy":
+        selection = "pipeline" if transport == "batch" else "auto"
+    if selection == "auto":
+        return True
+    if selection == "pipeline":
+        return resolved.can_pin_language
+    return (
+        isinstance(selection, str)
+        and resolved.can_pin_language
+        and resolved.match_selectable_code(selection) is not None
+    )
+
+
 def _compatible(
     subentry: ConfigSubentry,
     field: str,
     model: MistralModel,
     known: bool,
-    *,
-    supports_web_search: bool = True,
+    coordinator: MistralCoordinator,
 ) -> bool:
     """Apply the same capability checks to suggestions and submitted IDs."""
-    if model.deprecation is not None:
+    if model.retained_from_malformed or model.deprecation is not None:
         return False
     if field == CONF_IMAGE_MODEL:
         return not known or model.completion_chat
     if subentry.subentry_type == SUBENTRY_TYPE_STT:
-        try:
-            resolve_transcription_transport(
-                model, known, subentry.data.get(CONF_TRANSCRIPTION_MODE, "auto")
-            )
-        except ValueError:
-            return False
-        return True
+        return _stt_compatible(subentry, model, known, coordinator.region)
     if subentry.subentry_type == SUBENTRY_TYPE_TTS:
         mode = subentry.data.get(CONF_SYNTHESIS_MODE, "standard")
         return speech_model_error(model, known, mode) is None
@@ -69,7 +102,8 @@ def _compatible(
         known,
         subentry.data,
         supports_web_search=(
-            subentry.subentry_type == SUBENTRY_TYPE_CONVERSATION and supports_web_search
+            subentry.subentry_type == SUBENTRY_TYPE_CONVERSATION
+            and coordinator.supports_web_search
         ),
     )
 
@@ -135,7 +169,7 @@ class DeprecatedModelRepairFlow(RepairsFlow):
                 subentry,
                 self._field,
                 *coordinator.get_model_info(model_id),
-                supports_web_search=coordinator.supports_web_search,
+                coordinator,
             )
 
         errors: dict[str, str] = {}
@@ -159,7 +193,7 @@ class DeprecatedModelRepairFlow(RepairsFlow):
                 self._field,
                 model,
                 True,
-                supports_web_search=coordinator.supports_web_search,
+                coordinator,
             )
         ]
         field = vol.Required(CONF_MODEL)

@@ -9,6 +9,7 @@
     "error": {
       "cannot_connect": "Impossible de se connecter à Mistral AI.",
       "invalid_auth": "La clé API est incorrecte ou ne dispose pas des accès nécessaires.",
+      "invalid_model_list": "Mistral AI a renvoyé une liste de modèles illisible. Réessayez plus tard.",
       "rate_limited": "Mistral AI limite temporairement les demandes de vérification de clé. Réessayez plus tard.",
       "timeout_connect": "Mistral AI n'a pas répondu avant l'expiration du délai de connexion.",
       "unknown": "Erreur inattendue."
@@ -210,12 +211,16 @@
             "advanced": {
               "name": "Options avancées",
               "data": {
+                "additional_languages": "Codes de langue supplémentaires",
+                "apply_additional_languages": "Appliquer les codes enregistrés au modèle actuel",
                 "assist_vocabulary": "Utiliser les noms et alias Assist",
                 "custom_vocabulary": "Expressions personnalisées",
                 "transcription_language": "Langue de transcription",
                 "transcription_mode": "Mode de transcription"
               },
               "data_description": {
+                "additional_languages": "Codes de langue de base facultatifs séparés par des virgules (par exemple pl, uk) pour les modèles personnalisés ou sans liste de langues publiée. Les variantes régionales Assist compatibles sont ajoutées automatiquement. Mistral peut refuser une langue non vérifiée, et les métadonnées publiées du modèle restent prioritaires lorsqu'elles sont disponibles.",
+                "apply_additional_languages": "Les codes enregistrés appartiennent à un autre modèle, une autre région ou un autre mode et sont actuellement inactifs. Activez cette option pour les appliquer à la sélection actuelle.",
                 "assist_vocabulary": "Envoie à Mistral, lors de chaque transcription compatible, les noms et alias des entités exposées à Assist, y compris celles exposées automatiquement. Comme Home Assistant n'identifie ni la personne ni la pièce pendant la transcription, ce réglage s'applique à toutes les requêtes de cette entité. Si la place est limitée, les expressions saisies passent en premier, suivies du nom principal de chaque entité, puis des alias supplémentaires.",
                 "custom_vocabulary": "Saisissez un mot ou une expression par ligne pour aider Mistral à reconnaître des noms ou termes précis. Envoyé à Mistral lors de chaque transcription compatible. Les expressions saisies sont prioritaires sur les noms et alias Assist.",
                 "transcription_language": "Suivez la langue du pipeline Assist, détectez-la automatiquement ou choisissez une langue fixe. Le réglage par défaut conserve le comportement existant selon le mode : langue du pipeline en Batch, détection automatique en Realtime.",
@@ -228,7 +233,11 @@
       },
       "error": {
         "model_no_transcription": "Le modèle sélectionné ne prend pas en charge ce mode de transcription.",
-        "invalid_transcription_language": "Choisissez une langue de transcription prise en charge.",
+        "invalid_transcription_language": "Choisissez une langue de transcription prise en charge par le modèle sélectionné.",
+        "language_pinning_unsupported": "Le modèle sélectionné n'accepte pas de paramètre de langue. Choisissez Détection automatique ou un autre modèle.",
+        "invalid_additional_languages": "Saisissez des codes de langue de base séparés par des virgules ou des espaces (par exemple pl, uk).",
+        "too_many_additional_languages": "Vous pouvez ajouter au maximum {max_languages} codes de langue supplémentaires.",
+        "additional_languages_not_allowed": "Le modèle sélectionné dispose déjà d'une liste de langues publiée et n'accepte pas d'ajouts manuels.",
         "vocabulary_phrase_too_long": "Chaque expression personnalisée peut faire au maximum {maximum_bytes} octets en UTF-8.",
         "vocabulary_too_large": "L'ensemble des expressions personnalisées peut faire au maximum {maximum_bytes} octets en UTF-8.",
         "vocabulary_too_many_phrases": "Les expressions personnalisées peuvent contenir au maximum {maximum} expressions uniques."
@@ -246,7 +255,10 @@
         "model_no_speech": "Le modèle sélectionné ne prend pas en charge la synthèse vocale.",
         "tts_option_invalid": "Choisissez un mode de synthèse pris en charge.",
         "tts_realtime_normalization": "Désactivez la normalisation audio pour utiliser le mode Temps réel. La normalisation en deux passes nécessite le message audio complet.",
-        "model_no_synthesis_mode": "Le modèle sélectionné ne prend pas en charge ce mode de synthèse."
+        "model_no_synthesis_mode": "Le modèle sélectionné ne prend pas en charge ce mode de synthèse.",
+        "invalid_additional_languages": "Saisissez des codes de langue de base séparés par des virgules ou des espaces (par exemple pl, uk).",
+        "too_many_additional_languages": "Vous pouvez ajouter au maximum {max_languages} codes de langue supplémentaires.",
+        "additional_languages_not_allowed": "Le modèle sélectionné dispose déjà d'une liste de langues publiée et n'accepte pas d'ajouts manuels."
       },
       "initiate_flow": {
         "reconfigure": "Reconfigurer la synthèse vocale",
@@ -269,11 +281,15 @@
             "advanced": {
               "name": "Options avancées",
               "data": {
+                "additional_languages": "Codes de langue supplémentaires",
+                "apply_additional_languages": "Appliquer les codes enregistrés au modèle actuel",
                 "normalize_audio": "Normaliser le volume de la voix",
                 "synthesis_mode": "Mode de synthèse",
                 "target_loudness": "Volume cible (LUFS)"
               },
               "data_description": {
+                "additional_languages": "Codes de langue de base facultatifs séparés par des virgules (par exemple pl, uk) pour les modèles personnalisés ou sans liste de langues publiée. Les variantes régionales Assist compatibles sont ajoutées automatiquement. Mistral peut refuser une langue non vérifiée, et la voix sélectionnée reste inchangée.",
+                "apply_additional_languages": "Les codes enregistrés appartiennent à un autre modèle, une autre région ou un autre mode et sont actuellement inactifs. Activez cette option pour les appliquer à la sélection actuelle.",
                 "normalize_audio": "Utilise FFmpeg localement pour uniformiser le volume de la voix générée. Cette option est activée par défaut pour les nouvelles entités, et les entités existantes conservent leur comportement jusqu'à son activation.",
                 "synthesis_mode": "Standard attend la synthèse complète et permet la normalisation. Temps réel transmet progressivement le texte et l’audio par WebSocket, et nécessite de désactiver la normalisation. La compatibilité du modèle et de la voix reste nécessaire.",
                 "target_loudness": "Cible entière entre -24 et -12 LUFS (-16 par défaut). L'amplification est limitée à 20 dB, et les extraits courts ou non mesurables ne sont pas amplifiés."
@@ -501,6 +517,10 @@
     "stt_vocabulary_paused": {
       "description": "Le vocabulaire est activé pour **{subentry_name}**, mais **{model}** ne confirme pas cette capacité pour le mode de transcription actif. La transcription continue sans indices de vocabulaire, vos réglages restent enregistrés et la fonction reprendra dès qu'un modèle compatible sera sélectionné ou que le fournisseur confirmera cette capacité.",
       "title": "Le vocabulaire de reconnaissance vocale est en pause pour {subentry_name}"
+    },
+    "stt_language_incompatible": {
+      "description": "Le réglage de langue de transcription enregistré pour **{subentry_name}** n'est pas accepté par **{model}** dans le mode de transcription actif. Votre choix reste enregistré, et cette entité reste inactive pour Assist jusqu'à ce que vous ouvriez **Options avancées → Langue de transcription** pour choisir **Détection automatique** ou une langue prise en charge, ou que les métadonnées du modèle confirment sa prise en charge.",
+      "title": "La langue de reconnaissance vocale est incompatible pour {subentry_name}"
     }
   },
   "selector": {
@@ -556,17 +576,61 @@
     "transcription_language": {
       "options": {
         "ar": "Arabe",
+        "bg": "Bulgare",
+        "bn": "Bengali",
+        "ca": "Catalan",
+        "cs": "Tchèque",
+        "da": "Danois",
         "de": "Allemand",
+        "el": "Grec",
         "en": "Anglais",
         "es": "Espagnol",
+        "et": "Estonien",
+        "fa": "Persan",
+        "fi": "Finnois",
+        "fil": "Filipino",
         "fr": "Français",
+        "gu": "Gujarati",
         "hi": "Hindi",
+        "hr": "Croate",
+        "hu": "Hongrois",
+        "id": "Indonésien",
+        "is": "Islandais",
         "it": "Italien",
         "ja": "Japonais",
+        "km": "Khmer",
+        "kn": "Kannada",
         "ko": "Coréen",
+        "lb": "Luxembourgeois",
+        "lt": "Lituanien",
+        "lv": "Letton",
+        "mk": "Macédonien",
+        "ml": "Malayalam",
+        "mr": "Marathi",
+        "ms": "Malais",
+        "mt": "Maltais",
+        "my": "Birman",
         "nl": "Néerlandais",
+        "no": "Norvégien",
+        "or": "Odia",
+        "pa": "Pendjabi",
+        "pl": "Polonais",
         "pt": "Portugais",
+        "ro": "Roumain",
         "ru": "Russe",
+        "sk": "Slovaque",
+        "sl": "Slovène",
+        "sr": "Serbe",
+        "sv": "Suédois",
+        "ta": "Tamoul",
+        "te": "Télougou",
+        "th": "Thaï",
+        "tl": "Filipino (tagalog)",
+        "tr": "Turc",
+        "uk": "Ukrainien",
+        "ur": "Ourdou",
+        "vi": "Vietnamien",
+        "yue": "Cantonais",
         "zh": "Chinois",
         "pipeline": "Suivre la langue du pipeline Assist",
         "auto": "Détection automatique",

@@ -9,6 +9,7 @@
     "error": {
       "cannot_connect": "Failed to connect to Mistral AI.",
       "invalid_auth": "The API key is invalid or does not have access.",
+      "invalid_model_list": "Mistral AI returned an unreadable model list. Try again later.",
       "rate_limited": "Mistral AI rate-limited the key check. Try again later.",
       "timeout_connect": "Mistral AI did not respond before the connection timed out.",
       "unknown": "Unexpected error."
@@ -210,12 +211,16 @@
             "advanced": {
               "name": "Advanced options",
               "data": {
+                "additional_languages": "Additional language codes",
+                "apply_additional_languages": "Apply saved language codes to current model",
                 "assist_vocabulary": "Use Assist names and aliases",
                 "custom_vocabulary": "Custom phrases",
                 "transcription_language": "Transcription language",
                 "transcription_mode": "Transcription mode"
               },
               "data_description": {
+                "additional_languages": "Optional comma-separated base language codes (for example, pl, uk) for custom or undocumented models without a published language list. Compatible regional Assist tags are added automatically. Mistral may reject an unverified language, and published model metadata takes precedence when available.",
+                "apply_additional_languages": "Saved additional language codes belong to another model, region, or mode and are currently inactive. Enable this option to apply them to the current selection.",
                 "assist_vocabulary": "Send names and aliases of entities exposed to Assist, including automatically exposed entities, to Mistral with each supported transcription. Because Home Assistant does not identify the speaker or room during transcription, this applies to every request using this entity. When space is limited, typed phrases come first, followed by preferred entity names, then extra aliases.",
                 "custom_vocabulary": "Enter one word or phrase per line to help Mistral recognize specific names or terms. Sent to Mistral with each supported transcription. Typed phrases have priority over Assist names and aliases.",
                 "transcription_language": "Follow the Assist pipeline language, detect it automatically, or select a fixed language. Default for transcription mode preserves existing behavior: pipeline language in Batch, automatic detection in Realtime.",
@@ -228,7 +233,11 @@
       },
       "error": {
         "model_no_transcription": "The selected model does not support this transcription mode.",
-        "invalid_transcription_language": "Select a supported transcription language.",
+        "invalid_transcription_language": "Select a transcription language supported by the selected model.",
+        "language_pinning_unsupported": "The selected model does not accept a language parameter. Choose Automatic detection or another model.",
+        "invalid_additional_languages": "Enter base language codes separated by commas or spaces (for example, pl, uk).",
+        "too_many_additional_languages": "You can add at most {max_languages} additional language codes.",
+        "additional_languages_not_allowed": "The selected model already has a published language list and does not allow manual language additions.",
         "vocabulary_phrase_too_long": "Each custom phrase can be at most {maximum_bytes} bytes in UTF-8.",
         "vocabulary_too_large": "Custom phrases together can be at most {maximum_bytes} bytes in UTF-8.",
         "vocabulary_too_many_phrases": "Custom phrases can contain at most {maximum} unique phrases."
@@ -246,7 +255,10 @@
         "model_no_speech": "The selected model does not support speech generation.",
         "tts_option_invalid": "Select a supported synthesis mode.",
         "tts_realtime_normalization": "Disable speech normalization to use Realtime mode. Two-pass normalization requires the complete audio response.",
-        "model_no_synthesis_mode": "The selected model does not support this synthesis mode."
+        "model_no_synthesis_mode": "The selected model does not support this synthesis mode.",
+        "invalid_additional_languages": "Enter base language codes separated by commas or spaces (for example, pl, uk).",
+        "too_many_additional_languages": "You can add at most {max_languages} additional language codes.",
+        "additional_languages_not_allowed": "The selected model already has a published language list and does not allow manual language additions."
       },
       "initiate_flow": {
         "reconfigure": "Reconfigure text-to-speech",
@@ -269,11 +281,15 @@
             "advanced": {
               "name": "Advanced options",
               "data": {
+                "additional_languages": "Additional language codes",
+                "apply_additional_languages": "Apply saved language codes to current model",
                 "normalize_audio": "Normalize speech loudness",
                 "synthesis_mode": "Synthesis mode",
                 "target_loudness": "Target loudness (LUFS)"
               },
               "data_description": {
+                "additional_languages": "Optional comma-separated base language codes (for example, pl, uk) for custom or undocumented models without a published language list. Compatible regional Assist tags are added automatically. Mistral may reject an unverified language, and the selected voice stays unchanged.",
+                "apply_additional_languages": "Saved additional language codes belong to another model, region, or mode and are currently inactive. Enable this option to apply them to the current selection.",
                 "normalize_audio": "Use local FFmpeg processing to make generated speech more consistent in level. New entities enable this by default; existing entities stay unchanged until enabled.",
                 "synthesis_mode": "Standard waits for the complete speech response and supports normalization. Realtime streams text and audio over a WebSocket; disable normalization. The model and voice must support this endpoint.",
                 "target_loudness": "Whole-number target from -24 to -12 LUFS (default -16). Upward gain is limited to 20 dB; short or unmeasurable speech is not amplified."
@@ -501,6 +517,10 @@
     "stt_vocabulary_paused": {
       "description": "Vocabulary hints are enabled for **{subentry_name}**, but **{model}** does not confirm vocabulary support for the active transcription mode. Transcription continues without vocabulary hints, your saved settings are kept, and vocabulary will resume automatically when a compatible model or provider support is confirmed.",
       "title": "Speech-to-text vocabulary is paused for {subentry_name}"
+    },
+    "stt_language_incompatible": {
+      "description": "The saved transcription language setting for **{subentry_name}** is not accepted by **{model}** in the active transcription mode. Your saved selection is preserved, and this entity will stay inactive for Assist until you reconfigure **Advanced options → Transcription language** to **Automatic detection** or a supported language, or until model metadata confirms support.",
+      "title": "Speech-to-text language setting is incompatible for {subentry_name}"
     }
   },
   "selector": {
@@ -556,17 +576,61 @@
     "transcription_language": {
       "options": {
         "ar": "Arabic",
+        "bg": "Bulgarian",
+        "bn": "Bengali",
+        "ca": "Catalan",
+        "cs": "Czech",
+        "da": "Danish",
         "de": "German",
+        "el": "Greek",
         "en": "English",
         "es": "Spanish",
+        "et": "Estonian",
+        "fa": "Persian",
+        "fi": "Finnish",
+        "fil": "Filipino",
         "fr": "French",
+        "gu": "Gujarati",
         "hi": "Hindi",
+        "hr": "Croatian",
+        "hu": "Hungarian",
+        "id": "Indonesian",
+        "is": "Icelandic",
         "it": "Italian",
         "ja": "Japanese",
+        "km": "Khmer",
+        "kn": "Kannada",
         "ko": "Korean",
+        "lb": "Luxembourgish",
+        "lt": "Lithuanian",
+        "lv": "Latvian",
+        "mk": "Macedonian",
+        "ml": "Malayalam",
+        "mr": "Marathi",
+        "ms": "Malay",
+        "mt": "Maltese",
+        "my": "Burmese",
         "nl": "Dutch",
+        "no": "Norwegian",
+        "or": "Odia",
+        "pa": "Punjabi",
+        "pl": "Polish",
         "pt": "Portuguese",
+        "ro": "Romanian",
         "ru": "Russian",
+        "sk": "Slovak",
+        "sl": "Slovenian",
+        "sr": "Serbian",
+        "sv": "Swedish",
+        "ta": "Tamil",
+        "te": "Telugu",
+        "th": "Thai",
+        "tl": "Filipino (Tagalog)",
+        "tr": "Turkish",
+        "uk": "Ukrainian",
+        "ur": "Urdu",
+        "vi": "Vietnamese",
+        "yue": "Cantonese",
         "zh": "Chinese",
         "pipeline": "Follow Assist pipeline",
         "auto": "Automatic detection",

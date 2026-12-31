@@ -18,7 +18,11 @@ from mistralai.client.errors import MistralError, NoResponseError
 from mistralai.client.models import FileTypedDict
 from mistralai.client.types import UNSET
 
-from .api import RealtimeTranscriptionOptions, async_transcribe_realtime
+from .api import (
+    RealtimeTranscriptionOptions,
+    async_transcribe_realtime,
+    ensure_usage_sanitization_hook,
+)
 from .const import (
     CONF_TRANSCRIPTION_LANGUAGE,
     CONF_TRANSCRIPTION_MODE,
@@ -32,12 +36,21 @@ from .const import (
 from .coordinator import MistralConfigEntry
 from .entity import MistralBaseEntity
 from .errors import RealtimeError
+from .languages import LanguageScope, ResolvedLanguages, resolve_model_languages
 from .model_catalog import (
     TranscriptionTransport,
     resolve_transcription_transport,
     resolve_vocabulary_support,
 )
-from .transcription import SUPPORTED_STT_LANGUAGES, resolve_transcription_language
+from .transcription import (
+    is_stt_language_compatible,
+    resolve_transcription_language,
+)
+from .usage import (
+    RequestUsageAccumulator,
+    UsageSnapshot,
+    extract_transcription_usage,
+)
 from .vocabulary import collect_stt_vocabulary, has_vocabulary_enabled
 
 PARALLEL_UPDATES = 0
@@ -113,6 +126,7 @@ class MistralSTTEntity(stt.SpeechToTextEntity, MistralBaseEntity):
     async def async_will_remove_from_hass(self) -> None:
         """Stop active requests, including connections still being established."""
         self._removing = True
+        self._unloading = True
         tasks = tuple(self._realtime_tasks)
         for task in tasks:
             if not self._realtime_tasks[task].done():
@@ -126,11 +140,33 @@ class MistralSTTEntity(stt.SpeechToTextEntity, MistralBaseEntity):
         if not task.cancelled() and task.exception() is not None and final.done():
             LOGGER.debug("Mistral STT connection cleanup failed after transcription")
 
-    def _resolve_fresh_vocabulary(
-        self, transport: TranscriptionTransport, *, collect: bool = True
-    ) -> tuple[str, ...] | None:
-        """Re-check entity state and live model metadata right before sending hints."""
-        if self._removing:
+    def _resolve_stt_languages(
+        self,
+        model: MistralModel,
+        known: bool,
+        transport: TranscriptionTransport,
+    ) -> ResolvedLanguages:
+        """Resolve effective Assist and provider language support for this entity."""
+        return resolve_model_languages(
+            model,
+            known,
+            LanguageScope(
+                self.model,
+                self.coordinator.region,
+                "stt_realtime" if transport == "realtime" else "stt_batch",
+            ),
+            subentry_data=self.subentry.data,
+        )
+
+    def _resolve_fresh_request(
+        self,
+        transport: TranscriptionTransport,
+        pipeline_language: str,
+        *,
+        collect_vocabulary: bool = True,
+    ) -> tuple[str | None, tuple[str, ...]] | None:
+        """Re-check entity state, transport, language and vocabulary before sending."""
+        if self._removing or self._unloading:
             return None
         model, known = self.coordinator.get_model_info(self.model)
         try:
@@ -147,21 +183,34 @@ class MistralSTTEntity(stt.SpeechToTextEntity, MistralBaseEntity):
                 "Mistral STT model no longer supports the active transcription mode"
             )
             return None
+        resolved_languages = self._resolve_stt_languages(model, known, transport)
+        try:
+            language = resolve_transcription_language(
+                self.subentry.data.get(CONF_TRANSCRIPTION_LANGUAGE, "legacy"),
+                pipeline_language,
+                transport,
+                resolved_languages,
+            )
+        except ValueError:
+            LOGGER.warning("Mistral STT transcription language is invalid")
+            return None
         if (
-            not collect
+            not collect_vocabulary
             or not has_vocabulary_enabled(self.subentry.data)
             or resolve_vocabulary_support(
                 model, known, transport, self.coordinator.region
             )
             != "supported"
         ):
-            return ()
-        return collect_stt_vocabulary(self.coordinator.hass, self.subentry.data)
+            return language, ()
+        return language, collect_stt_vocabulary(
+            self.coordinator.hass, self.subentry.data
+        )
 
     async def _async_run_realtime(
         self,
         stream: AsyncIterable[bytes],
-        language: str | None,
+        pipeline_language: str,
         *,
         should_prime: bool,
         final: asyncio.Future[str],
@@ -169,12 +218,32 @@ class MistralSTTEntity(stt.SpeechToTextEntity, MistralBaseEntity):
         """Prime optional vocabulary audio and run the timed Realtime request."""
         audio_stream = stream
         remaining: AsyncIterator[bytes] | None = None
+        fresh_session: tuple[str | None, tuple[str, ...]] | None = None
+        accumulator = RequestUsageAccumulator()
+        called_provider = False
+
+        def _ensure_fresh_session() -> tuple[str | None, tuple[str, ...]]:
+            nonlocal fresh_session
+            if fresh_session is None:
+                resolved = self._resolve_fresh_request(
+                    "realtime",
+                    pipeline_language,
+                    collect_vocabulary=should_prime,
+                )
+                if resolved is None:
+                    raise _STTAbortError
+                fresh_session = resolved
+            return fresh_session
+
+        def _resolve_realtime_language() -> str | None:
+            return _ensure_fresh_session()[0]
 
         def _resolve_realtime_bias() -> tuple[str, ...] | None:
-            fresh = self._resolve_fresh_vocabulary("realtime")
-            if fresh is None:
-                raise _STTAbortError
-            return fresh or None
+            return _ensure_fresh_session()[1] or None
+
+        def _record_realtime_usage(snapshot: UsageSnapshot) -> None:
+            accumulator.record_call(snapshot)
+            self._commit_request_usage(accumulator)
 
         try:
             async with asyncio.timeout(REQUEST_TIMEOUT_MS / 1000):
@@ -188,20 +257,26 @@ class MistralSTTEntity(stt.SpeechToTextEntity, MistralBaseEntity):
                         )
                         raise _STTAbortError
                     if (
-                        self._resolve_fresh_vocabulary("realtime", collect=False)
+                        self._resolve_fresh_request(
+                            "realtime",
+                            pipeline_language,
+                            collect_vocabulary=False,
+                        )
                         is None
                     ):
                         raise _STTAbortError
                     audio_stream = _prepend_audio(first_chunk, remaining)
+                called_provider = True
                 return await async_transcribe_realtime(
                     self.coordinator.client,
                     self.model,
                     audio_stream,
                     options=RealtimeTranscriptionOptions(
-                        language=language,
+                        resolve_language=_resolve_realtime_language,
                         resolve_context_bias=(
                             _resolve_realtime_bias if should_prime else None
                         ),
+                        on_usage=_record_realtime_usage,
                     ),
                     on_final=final.set_result,
                 )
@@ -216,13 +291,17 @@ class MistralSTTEntity(stt.SpeechToTextEntity, MistralBaseEntity):
         except ValueError, RuntimeError:
             raise RealtimeError("Realtime audio stream failed") from None
         finally:
+            if called_provider and not accumulator.committed:
+                if not accumulator.has_activity:
+                    accumulator.record_call(None)
+                self._commit_request_usage(accumulator)
             if remaining is not None:
                 await _close_async_iterator(remaining)
 
     async def _async_process_realtime(
         self,
         stream: AsyncIterable[bytes],
-        language: str | None,
+        pipeline_language: str,
         model: MistralModel,
         known: bool,
     ) -> stt.SpeechResult:
@@ -239,7 +318,7 @@ class MistralSTTEntity(stt.SpeechToTextEntity, MistralBaseEntity):
         final = asyncio.get_running_loop().create_future()
         task = asyncio.create_task(
             self._async_run_realtime(
-                stream, language, should_prime=should_prime, final=final
+                stream, pipeline_language, should_prime=should_prime, final=final
             )
         )
         self._realtime_tasks[task] = final
@@ -268,8 +347,22 @@ class MistralSTTEntity(stt.SpeechToTextEntity, MistralBaseEntity):
     @property
     @override
     def supported_languages(self) -> list[str]:
-        """Return languages supported by Voxtral transcription."""
-        return list(SUPPORTED_STT_LANGUAGES)
+        """Return languages supported by the selected Voxtral transcription model."""
+        model, known = self.coordinator.get_model_info(self.model)
+        try:
+            transport = resolve_transcription_transport(
+                model, known, self.subentry.data.get(CONF_TRANSCRIPTION_MODE, "auto")
+            )
+        except ValueError:
+            return []
+        resolved = self._resolve_stt_languages(model, known, transport)
+        if not is_stt_language_compatible(
+            self.subentry.data.get(CONF_TRANSCRIPTION_LANGUAGE, "legacy"),
+            transport,
+            resolved,
+        ):
+            return []
+        return list(resolved.supported_tags)
 
     @property
     @override
@@ -308,6 +401,8 @@ class MistralSTTEntity(stt.SpeechToTextEntity, MistralBaseEntity):
         stream: AsyncIterable[bytes],
     ) -> stt.SpeechResult:
         """Choose the documented transport for the selected Voxtral model."""
+        if self._removing or self._unloading:
+            return stt.SpeechResult(None, stt.SpeechResultState.ERROR)
         model, known = self.coordinator.get_model_info(self.model)
         try:
             transport = resolve_transcription_transport(
@@ -318,18 +413,24 @@ class MistralSTTEntity(stt.SpeechToTextEntity, MistralBaseEntity):
                 "Mistral STT model does not support the selected transcription mode"
             )
             return stt.SpeechResult(None, stt.SpeechResultState.ERROR)
+        resolved_languages = self._resolve_stt_languages(model, known, transport)
         try:
-            language = resolve_transcription_language(
+            resolve_transcription_language(
                 self.subentry.data.get(CONF_TRANSCRIPTION_LANGUAGE, "legacy"),
                 metadata.language,
                 transport,
+                resolved_languages,
             )
         except ValueError:
             LOGGER.warning("Mistral STT transcription language is invalid")
             return stt.SpeechResult(None, stt.SpeechResultState.ERROR)
         if transport == "realtime":
-            return await self._async_process_realtime(stream, language, model, known)
-        return await self._async_process_batch(metadata, stream, language)
+            return await self._async_process_realtime(
+                stream, metadata.language, model, known
+            )
+        return await self._async_track_request(
+            self._async_process_batch(metadata, stream)
+        )
 
     async def _async_read_batch_audio(
         self, stream: AsyncIterable[bytes]
@@ -353,16 +454,16 @@ class MistralSTTEntity(stt.SpeechToTextEntity, MistralBaseEntity):
         self,
         metadata: stt.SpeechMetadata,
         stream: AsyncIterable[bytes],
-        language: str | None,
     ) -> stt.SpeechResult:
         """Wrap bounded raw Assist audio in the WAV container used by the file API."""
         audio_bytes = await self._async_read_batch_audio(stream)
         if audio_bytes is None:
             return stt.SpeechResult(None, stt.SpeechResultState.ERROR)
 
-        context_bias = self._resolve_fresh_vocabulary("batch")
-        if context_bias is None:
+        fresh = self._resolve_fresh_request("batch", metadata.language)
+        if fresh is None:
             return stt.SpeechResult(None, stt.SpeechResultState.ERROR)
+        language, context_bias = fresh
 
         wav_buffer = io.BytesIO()
         with wave.open(wav_buffer, "wb") as wav_file:
@@ -371,12 +472,16 @@ class MistralSTTEntity(stt.SpeechToTextEntity, MistralBaseEntity):
             wav_file.setframerate(metadata.sample_rate.value)
             wav_file.writeframes(audio_bytes)
 
+        accumulator = RequestUsageAccumulator()
+        called_provider = False
         try:
+            ensure_usage_sanitization_hook(self.coordinator.client)
             file_payload: FileTypedDict = {
                 "file_name": "home-assistant-voice.wav",
                 "content": wav_buffer.getvalue(),
                 "content_type": "audio/wav",
             }
+            called_provider = True
             if context_bias:
                 response = (
                     await self.coordinator.client.audio.transcriptions.complete_async(
@@ -396,6 +501,9 @@ class MistralSTTEntity(stt.SpeechToTextEntity, MistralBaseEntity):
                         timeout_ms=REQUEST_TIMEOUT_MS,
                     )
                 )
+            accumulator.record_call(
+                extract_transcription_usage(getattr(response, "usage", None))
+            )
         except (
             MistralError,
             NoResponseError,
@@ -412,6 +520,11 @@ class MistralSTTEntity(stt.SpeechToTextEntity, MistralBaseEntity):
             else:
                 LOGGER.warning("Mistral STT failed (%s): %s", translation_key, message)
             return stt.SpeechResult(None, stt.SpeechResultState.ERROR)
+        finally:
+            if called_provider:
+                if not accumulator.has_activity:
+                    accumulator.record_call(None)
+                self._commit_request_usage(accumulator)
 
         if not response.text or not response.text.strip():
             return stt.SpeechResult(None, stt.SpeechResultState.ERROR)

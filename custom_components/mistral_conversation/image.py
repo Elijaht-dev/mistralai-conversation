@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import warnings
-from contextlib import suppress
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
+from contextvars import ContextVar
 from dataclasses import dataclass
 from io import BytesIO
 from typing import TYPE_CHECKING, cast
@@ -27,6 +29,7 @@ from .const import (
     ApiErrorKind,
 )
 from .errors import ImageDownloadError
+from .usage import UsageSnapshot
 
 if TYPE_CHECKING:
     from mistralai.client import Mistral
@@ -37,6 +40,23 @@ _IMAGE_MIME_TYPES = {
     "PNG": "image/png",
     "WEBP": "image/webp",
 }
+
+_IMAGE_USAGE_CALLBACK: ContextVar[Callable[[UsageSnapshot], None] | None] = ContextVar(
+    "_IMAGE_USAGE_CALLBACK",
+    default=None,
+)
+
+
+@contextmanager
+def capture_image_usage(
+    callback: Callable[[UsageSnapshot], None],
+) -> Iterator[None]:
+    """Bind a task-local callback that receives image-generation usage early."""
+    token = _IMAGE_USAGE_CALLBACK.set(callback)
+    try:
+        yield
+    finally:
+        _IMAGE_USAGE_CALLBACK.reset(token)
 
 
 class ImageGenerationError(Exception):
@@ -188,6 +208,8 @@ async def async_generate_image(
             sources = await async_start_image_generation(
                 client, model, prompt, attachments
             )
+            if (callback := _IMAGE_USAGE_CALLBACK.get()) is not None:
+                callback(sources.usage)
             file_ids = sources.file_ids
             if file_ids:
                 response = await async_download_image_file(client, file_ids[0])

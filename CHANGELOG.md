@@ -5,6 +5,50 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-31
+
+### Added
+
+- Adaptive STT and TTS language support with automatic regional Assist tag
+  expansion from a pinned offline Unicode CLDR 49.0.0 index
+  ([#134](https://github.com/Elijaht-dev/mistralai-conversation/issues/134)):
+  uses provider discovery `audio_transcription_capabilities.languages` when
+  present (distinguishing omitted/null metadata from explicit `[]`
+  auto-only models and malformed payloads), documented Voxtral 3.x batch STT
+  (54 languages) and TTS (39 base languages) tables, conservative fallback for
+  undocumented models, an optional **Additional language codes** override under
+  **Advanced options** scoped to each entity's model, region and mode (config
+  migration 1.11), and self-clearing repair warnings when a saved STT language
+  selection conflicts with refreshed model metadata.
+- Per-entity token usage state attributes (`last_input_tokens`,
+  `last_output_tokens`, `total_input_tokens`, `total_output_tokens`) on all
+  Conversation, AI Task, STT and TTS entities with persistent per-account
+  cumulative totals in Home Assistant storage, strict provider-reported token
+  validation (preserving explicit zeros, keeping omitted fields and TTS audio
+  samples as `null`, and summing STT `prompt_tokens` + `audio_tokens`), and
+  multi-round/concurrent request isolation.
+
+### Changed
+
+- Update Mistral SDK pin to `mistralai[realtime]==3.12.0`
+  ([#130](https://github.com/Elijaht-dev/mistralai-conversation/pull/130)) and
+  test/lint tool pins (`hassil==3.13.1`, `home-assistant-intents==2026.12.1`,
+  `mypy==2.5.0`, `ruff==0.17.8`)
+  ([#131](https://github.com/Elijaht-dev/mistralai-conversation/pull/131)).
+- Place each TTS entity's configured voice first in
+  `async_get_supported_voices` so Home Assistant default pipeline creation
+  preserves the configured voice instead of selecting an alphabetically earlier
+  account voice.
+
+### Fixed
+
+- Harden model discovery and repairs against malformed payloads (preserving
+  previously discovered non-vocabulary capabilities across consecutive
+  malformed refreshes while invalidating unconfirmed `context_bias` support
+  and keeping fresh model IDs and aliases ahead of retained cards).
+- Harden Standard and Realtime TTS lifecycle teardown, mid-stream capability
+  revalidation, and concurrent consumer-cancellation/entity-unload cleanup.
+
 ## [1.7.0] - 2026-12-30
 
 ### Added
@@ -593,7 +637,9 @@ The beta was checked on HA 2026.8.6 and 2026.9.0 before the stable release.
 - Capability checks, model repairs, reauthentication, diagnostics and migrations.
 - English/French translations and automated quality, HACS and Hassfest checks.
 
-[Unreleased]: https://github.com/Elijaht-dev/mistralai-conversation/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/Elijaht-dev/mistralai-conversation/compare/v1.8.0...HEAD
+[1.8.0]: https://github.com/Elijaht-dev/mistralai-conversation/compare/v1.7.0...v1.8.0
+[1.7.0]: https://github.com/Elijaht-dev/mistralai-conversation/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/Elijaht-dev/mistralai-conversation/compare/v1.5.0...v1.6.0
 [1.6.0b2]: https://github.com/Elijaht-dev/mistralai-conversation/compare/v1.6.0b1...v1.6.0b2
 [1.6.0b1]: https://github.com/Elijaht-dev/mistralai-conversation/compare/v1.5.0...v1.6.0b1

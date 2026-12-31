@@ -49,7 +49,7 @@ async def test_setup_and_refresh_create_client_and_load_models(
     assert coordinator.last_update_success
     assert coordinator.update_interval == UPDATE_INTERVAL_CONNECTED
     create_client.assert_awaited_once_with(hass, "test-api-key", "global")
-    get_models.assert_awaited_once_with(mock_mistral_client)
+    get_models.assert_awaited_once_with(mock_mistral_client, previous_models=None)
 
 
 @pytest.mark.parametrize("status_code", [401, 403])

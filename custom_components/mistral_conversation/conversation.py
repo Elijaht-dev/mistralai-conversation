@@ -62,7 +62,17 @@ class MistralConversationEntity(
         user_input: conversation.ConversationInput,
         chat_log: conversation.ChatLog,
     ) -> conversation.ConversationResult:
-        """Process a conversation message."""
+        """Process a conversation message tracked across reload and unload."""
+        return await self._async_track_request(
+            self._async_run_message(user_input, chat_log)
+        )
+
+    async def _async_run_message(
+        self,
+        user_input: conversation.ConversationInput,
+        chat_log: conversation.ChatLog,
+    ) -> conversation.ConversationResult:
+        """Run one conversation turn and build Home Assistant's response."""
         options = self.subentry.data
 
         try:

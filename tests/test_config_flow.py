@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx2
 import pytest
 from homeassistant import config_entries
 from homeassistant.const import (
@@ -23,11 +24,12 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.translation import async_get_translations
-from mistralai.client.errors import NoResponseError
+from mistralai.client.errors import NoResponseError, ResponseValidationError
 
 from custom_components.mistral_conversation.api import MistralClientResources
 from custom_components.mistral_conversation.config_flow import SECTION_ADVANCED
 from custom_components.mistral_conversation.const import (
+    CONF_ADDITIONAL_LANGUAGES,
     CONF_ASSIST_VOCABULARY,
     CONF_CUSTOM_VOCABULARY,
     CONF_IMAGE_MODEL,
@@ -68,6 +70,7 @@ from custom_components.mistral_conversation.const import (
     MistralModel,
     MistralVoice,
 )
+from custom_components.mistral_conversation.errors import MalformedModelListError
 from tests.ha import MockConfigEntry, to_field_list
 
 from .helpers import mistral_error
@@ -217,6 +220,18 @@ async def test_duplicate_entry_aborts(
         (mistral_error(429), "rate_limited"),
         (mistral_error(500), "cannot_connect"),
         (NoResponseError("no response"), "cannot_connect"),
+        (MalformedModelListError("unsupported cards"), "invalid_model_list"),
+        (
+            ResponseValidationError(
+                "Invalid model list",
+                httpx2.Response(
+                    200,
+                    request=httpx2.Request("GET", "https://api.mistral.ai/v1/models"),
+                ),
+                ValueError("bad schema"),
+            ),
+            "invalid_model_list",
+        ),
         (RuntimeError("Failed to use test-private-key"), "unknown"),
     ],
 )
@@ -858,6 +873,7 @@ async def test_create_stt_subentry(
         CONF_MODEL: selected_model,
         CONF_TRANSCRIPTION_MODE: "auto",
         CONF_TRANSCRIPTION_LANGUAGE: "pipeline",
+        CONF_ADDITIONAL_LANGUAGES: "",
         CONF_CUSTOM_VOCABULARY: "",
         CONF_ASSIST_VOCABULARY: False,
     }
@@ -904,6 +920,7 @@ async def test_create_stt_subentry_with_default_model(
         CONF_MODEL: REALTIME_STT_MODEL,
         CONF_TRANSCRIPTION_MODE: "auto",
         CONF_TRANSCRIPTION_LANGUAGE: "pipeline",
+        CONF_ADDITIONAL_LANGUAGES: "",
         CONF_CUSTOM_VOCABULARY: "",
         CONF_ASSIST_VOCABULARY: False,
     }
@@ -995,14 +1012,16 @@ async def test_stt_invalid_language_selection(
         (mock_config_entry.entry_id, SUBENTRY_TYPE_STT),
         context={"source": config_entries.SOURCE_USER},
     )
-    with pytest.raises(InvalidData):
-        await hass.config_entries.subentries.async_configure(
-            result["flow_id"],
-            {
-                CONF_NAME: "Language test",
-                SECTION_ADVANCED: {CONF_TRANSCRIPTION_LANGUAGE: language},
-            },
-        )
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"],
+        {
+            CONF_NAME: "Language test",
+            SECTION_ADVANCED: {CONF_TRANSCRIPTION_LANGUAGE: language},
+        },
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {SECTION_ADVANCED: "invalid_transcription_language"}
+    assert _advanced_field(result["data_schema"])["expanded"] is True
 
 
 async def test_create_and_reconfigure_tts_subentry(
@@ -1043,6 +1062,7 @@ async def test_create_and_reconfigure_tts_subentry(
     assert result["data"] == {
         CONF_MODEL: DEFAULT_TTS_MODEL,
         CONF_VOICE_ID: "voice-1",
+        CONF_ADDITIONAL_LANGUAGES: "",
         CONF_NORMALIZE_AUDIO: True,
         CONF_SYNTHESIS_MODE: "standard",
         CONF_TARGET_LOUDNESS: DEFAULT_TARGET_LOUDNESS,
@@ -1310,6 +1330,7 @@ async def test_stt_custom_realtime_mode_round_trip(
         CONF_MODEL: "ft:custom",
         CONF_TRANSCRIPTION_MODE: "realtime",
         CONF_TRANSCRIPTION_LANGUAGE: "pipeline",
+        CONF_ADDITIONAL_LANGUAGES: "",
         CONF_CUSTOM_VOCABULARY: "",
         CONF_ASSIST_VOCABULARY: False,
     }
@@ -1359,6 +1380,7 @@ async def test_stt_custom_realtime_mode_round_trip(
             [
                 CONF_TRANSCRIPTION_MODE,
                 CONF_TRANSCRIPTION_LANGUAGE,
+                CONF_ADDITIONAL_LANGUAGES,
                 CONF_CUSTOM_VOCABULARY,
                 CONF_ASSIST_VOCABULARY,
             ],
@@ -1366,7 +1388,12 @@ async def test_stt_custom_realtime_mode_round_trip(
         (
             SUBENTRY_TYPE_TTS,
             [CONF_NAME, CONF_MODEL, CONF_VOICE_ID],
-            [CONF_SYNTHESIS_MODE, CONF_NORMALIZE_AUDIO, CONF_TARGET_LOUDNESS],
+            [
+                CONF_SYNTHESIS_MODE,
+                CONF_ADDITIONAL_LANGUAGES,
+                CONF_NORMALIZE_AUDIO,
+                CONF_TARGET_LOUDNESS,
+            ],
         ),
     ],
 )
@@ -1517,6 +1544,7 @@ async def test_renaming_all_four_entities_with_collapsed_advanced_preserves_sett
         CONF_MODEL: "voxtral-mini-transcribe-3-1",
         CONF_TRANSCRIPTION_MODE: "batch",
         CONF_TRANSCRIPTION_LANGUAGE: "legacy",
+        CONF_ADDITIONAL_LANGUAGES: "",
         CONF_CUSTOM_VOCABULARY: "Klara Moreau\nSven",
         CONF_ASSIST_VOCABULARY: True,
     }

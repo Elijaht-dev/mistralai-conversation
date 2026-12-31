@@ -15,6 +15,13 @@ from homeassistant.helpers import llm
 DOMAIN: Final = "mistral_conversation"
 LOGGER = logging.getLogger(__package__)
 
+ATTR_LAST_INPUT_TOKENS: Final = "last_input_tokens"
+ATTR_LAST_OUTPUT_TOKENS: Final = "last_output_tokens"
+ATTR_TOTAL_INPUT_TOKENS: Final = "total_input_tokens"
+ATTR_TOTAL_OUTPUT_TOKENS: Final = "total_output_tokens"
+USAGE_STORAGE_VERSION: Final = 1
+USAGE_SAVE_DELAY_SECONDS: Final = 15.0
+
 DEFAULT_REGION: Final = "global"
 API_REGIONS: Final = (DEFAULT_REGION, "eu", "us")
 
@@ -62,6 +69,9 @@ CONF_TEMPERATURE: Final = "temperature"
 CONF_VOICE_ID: Final = "voice_id"
 CONF_TRANSCRIPTION_LANGUAGE: Final = "transcription_language"
 CONF_TRANSCRIPTION_MODE: Final = "transcription_mode"
+CONF_ADDITIONAL_LANGUAGES: Final = "additional_languages"
+CONF_ADDITIONAL_LANGUAGES_SCOPE: Final = "additional_languages_scope"
+CONF_APPLY_ADDITIONAL_LANGUAGES: Final = "apply_additional_languages"
 CONF_CUSTOM_VOCABULARY: Final = "custom_vocabulary"
 CONF_ASSIST_VOCABULARY: Final = "assist_vocabulary"
 CONF_SYNTHESIS_MODE: Final = "synthesis_mode"
@@ -161,6 +171,7 @@ DEFAULT_STT_OPTIONS = {
     CONF_MODEL: DEFAULT_STT_MODEL,
     CONF_TRANSCRIPTION_MODE: "auto",
     CONF_TRANSCRIPTION_LANGUAGE: "legacy",
+    CONF_ADDITIONAL_LANGUAGES: "",
     CONF_CUSTOM_VOCABULARY: "",
     CONF_ASSIST_VOCABULARY: False,
 }
@@ -168,6 +179,7 @@ DEFAULT_NEW_STT_OPTIONS = {
     CONF_MODEL: REALTIME_STT_MODEL,
     CONF_TRANSCRIPTION_MODE: "auto",
     CONF_TRANSCRIPTION_LANGUAGE: "pipeline",
+    CONF_ADDITIONAL_LANGUAGES: "",
     CONF_CUSTOM_VOCABULARY: "",
     CONF_ASSIST_VOCABULARY: False,
 }
@@ -175,6 +187,7 @@ DEFAULT_NEW_STT_OPTIONS = {
 DEFAULT_TTS_OPTIONS = {
     CONF_MODEL: DEFAULT_NEW_TTS_MODEL,
     CONF_SYNTHESIS_MODE: "standard",
+    CONF_ADDITIONAL_LANGUAGES: "",
     CONF_NORMALIZE_AUDIO: True,
     CONF_TARGET_LOUDNESS: -16,
 }
@@ -209,6 +222,7 @@ MAX_STT_AUDIO_BYTES: Final = 25 * 1024 * 1024
 MAX_STT_VOCABULARY_PHRASES: Final = 256
 MAX_STT_VOCABULARY_PHRASE_BYTES: Final = 256
 MAX_STT_VOCABULARY_TOTAL_BYTES: Final = 8 * 1024
+MAX_ADDITIONAL_LANGUAGES: Final = 64
 MAX_TTS_AUDIO_BYTES: Final = 25 * 1024 * 1024
 MAX_TTS_TEXT_LENGTH: Final = 5000
 MAX_TOOLS: Final = 128
@@ -252,6 +266,7 @@ class MistralModel:
     audio_transcription_realtime: bool = False
     audio_transcription_modes: tuple[str, ...] | None = None
     audio_transcription_context_bias: bool | None = None
+    audio_transcription_languages: tuple[str, ...] | None = None
     audio_speech: bool = False
     audio_speech_modes: tuple[str, ...] | None = None
     audio_speech_formats: tuple[str, ...] | None = None
@@ -263,6 +278,8 @@ class MistralModel:
     default_temperature: float | None = None
     deprecation: datetime | None = None
     replacement_model: str | None = None
+    retained_from_malformed: bool = False
+    superseded_id: bool = False
 
     @property
     def label(self) -> str:
@@ -279,7 +296,7 @@ class MistralModel:
     def matches(self, model_id: str) -> bool:
         """Return whether an ID or alias resolves to this model."""
         folded_id = model_id.casefold()
-        return self.id.casefold() == folded_id or any(
+        return (not self.superseded_id and self.id.casefold() == folded_id) or any(
             alias.casefold() == folded_id for alias in self.aliases
         )
 

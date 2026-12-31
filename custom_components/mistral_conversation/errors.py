@@ -40,6 +40,10 @@ class ImageDownloadError(Exception):
         self.kind = kind
 
 
+class MalformedModelListError(ValueError):
+    """Raised when model discovery returns an unusable model-list payload."""
+
+
 def classify_api_error(err: BaseException) -> ApiErrorKind:
     """Classify an exception raised while communicating with Mistral."""
     error_kind = ApiErrorKind.API

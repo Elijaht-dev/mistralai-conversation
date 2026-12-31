@@ -12,6 +12,7 @@ from homeassistant.const import CONF_MODEL
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.setup import async_setup_component
 
@@ -24,11 +25,12 @@ from custom_components.mistral_conversation.const import (
     DEFAULT_STT_MODEL,
     DOMAIN,
     SUBENTRY_TYPE_AI_TASK,
+    SUBENTRY_TYPE_CONVERSATION,
     SUBENTRY_TYPE_STT,
     MistralModel,
 )
 from custom_components.mistral_conversation.repairs import async_create_fix_flow
-from tests.ha import MockConfigEntry
+from tests.ha import MockConfigEntry, to_field_list
 
 DEPRECATION = datetime(2026, 10, 31, tzinfo=UTC)
 
@@ -363,3 +365,76 @@ async def test_stt_deprecation_repair_updates_vocabulary_warning_independently(
     assert stt_subentry.data[CONF_ASSIST_VOCABULARY] is True
     assert issue_registry.async_get_issue(DOMAIN, deprecated_id) is None
     assert issue_registry.async_get_issue(DOMAIN, paused_id) is None
+
+
+async def test_repair_rejects_retained_malformed_replacement_and_allows_custom(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_init_component: MagicMock,
+    issue_registry: ir.IssueRegistry,
+) -> None:
+    """Retained malformed models are rejected as default or submitted replacements."""
+    assert await async_setup_component(hass, repairs.DOMAIN, {})
+    manager = repairs.repairs_flow_manager(hass)
+    assert manager is not None
+
+    entry = mock_config_entry
+    conv_subentry = next(
+        item
+        for item in entry.subentries.values()
+        if item.subentry_type == SUBENTRY_TYPE_CONVERSATION
+    )
+    deprecated_model = conv_subentry.data[CONF_MODEL]
+    entry.runtime_data.async_set_updated_data(
+        [
+            MistralModel(
+                id=deprecated_model,
+                deprecation=DEPRECATION,
+                replacement_model="retained-replacement",
+                completion_chat=True,
+                function_calling=True,
+            ),
+            MistralModel(
+                id="retained-replacement",
+                completion_chat=True,
+                function_calling=True,
+                retained_from_malformed=True,
+            ),
+            MistralModel(
+                id="fresh-replacement",
+                completion_chat=True,
+                function_calling=True,
+            ),
+        ]
+    )
+
+    issue_id = f"model_deprecated_{conv_subentry.subentry_id}"
+    assert issue_registry.async_get_issue(DOMAIN, issue_id) is not None
+
+    form = await manager.async_init(DOMAIN, data={"issue_id": issue_id})
+    assert form["type"] is FlowResultType.FORM
+    schema_fields = to_field_list(
+        form["data_schema"], custom_serializer=cv.custom_serializer
+    )
+    model_field = next(field for field in schema_fields if field["name"] == CONF_MODEL)
+    option_values = [
+        opt["value"] for opt in model_field["selector"]["select"]["options"]
+    ]
+    assert "fresh-replacement" in option_values
+    assert "retained-replacement" not in option_values
+    assert "default" not in model_field
+
+    # Submitting the retained malformed replacement is rejected.
+    rejected = await manager.async_configure(
+        form["flow_id"], {CONF_MODEL: "retained-replacement"}
+    )
+    assert rejected["type"] is FlowResultType.FORM
+    assert rejected["errors"] == {CONF_MODEL: "invalid_replacement"}
+
+    # Submitting a genuinely unknown custom model ID remains allowed.
+    accepted = await manager.async_configure(
+        form["flow_id"], {CONF_MODEL: "ft:custom-replacement"}
+    )
+    assert accepted["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    assert conv_subentry.data[CONF_MODEL] == "ft:custom-replacement"

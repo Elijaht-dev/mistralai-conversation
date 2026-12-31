@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
@@ -123,8 +124,8 @@ async def test_tts_properties_and_saved_voices(
         CONF_TARGET_LOUDNESS: DEFAULT_TARGET_LOUDNESS,
     }
     voices = entity.async_get_supported_voices("en-US")
-    assert [voice.voice_id for voice in voices] == ["voice-2", "voice-1"]
-    assert voices[1].name == "Home (en, fr)"
+    assert [voice.voice_id for voice in voices] == ["voice-1", "voice-2"]
+    assert voices[0].name == "Home (en, fr)"
 
 
 async def test_tts_repair_preserves_voice_and_synthesis_mode(
@@ -483,3 +484,284 @@ async def test_tts_local_input_and_output_limits(
     with pytest.raises(HomeAssistantError) as audio_error:
         await entity.async_get_tts_audio("Hello", "en-US", {})
     assert audio_error.value.translation_key == "tts_audio_too_large"
+
+
+async def test_standard_tts_cancels_buffering_and_rejects_late_requests(
+    hass: HomeAssistant,
+    tts_component: tuple[MockConfigEntry, MagicMock],
+) -> None:
+    """Removal cancels paused Standard buffering and blocks late requests."""
+    _entry, client = tts_component
+    entity = _entity(hass)
+
+    chunk_sent = asyncio.Event()
+    release_source = asyncio.Event()
+    source_closed = False
+
+    async def paused_source() -> AsyncGenerator[str]:
+        nonlocal source_closed
+        try:
+            yield "Hello "
+            chunk_sent.set()
+            await release_source.wait()
+            yield "world"
+        finally:
+            source_closed = True
+
+    buffering_task = asyncio.create_task(
+        entity.async_stream_tts_audio(tts.TTSAudioRequest("en-US", {}, paused_source()))
+    )
+    await chunk_sent.wait()
+
+    await entity.async_will_remove_from_hass()
+    with pytest.raises(asyncio.CancelledError):
+        await buffering_task
+    assert source_closed
+    assert not entity._active_tasks
+    client.audio.speech.complete_async.assert_not_awaited()
+
+    with pytest.raises(HomeAssistantError) as direct_err:
+        await entity.async_get_tts_audio("Late direct", "en-US", {})
+    assert direct_err.value.translation_key == "api_connection_error"
+
+    async def late_source() -> AsyncGenerator[str]:
+        yield "Late stream"
+
+    late_gen = late_source()
+    with pytest.raises(HomeAssistantError) as stream_err:
+        await entity.async_stream_tts_audio(tts.TTSAudioRequest("en-US", {}, late_gen))
+    assert stream_err.value.translation_key == "api_connection_error"
+    assert late_gen.ag_frame is None
+
+    with pytest.raises(asyncio.CancelledError):
+        await entity._async_standard_audio(
+            "Late direct helper", entity._speech_options({})
+        )
+    client.audio.speech.complete_async.assert_not_awaited()
+
+
+async def test_standard_tts_drains_provider_audio_and_rejects_mid_drain_requests(
+    hass: HomeAssistant,
+    tts_component: tuple[MockConfigEntry, MagicMock],
+) -> None:
+    """Removal drains active Standard provider audio and blocks mid-drain calls."""
+    _entry, client = tts_component
+    entity = _entity(hass)
+
+    cleanup_entered = asyncio.Event()
+    release_cleanup = asyncio.Event()
+
+    class _SlowCleanupStream:
+        async def __aenter__(self) -> _SlowCleanupStream:
+            return self
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+        def __aiter__(self) -> AsyncGenerator[SpeechStreamEvents]:
+            return self._events()
+
+        async def _events(self) -> AsyncGenerator[SpeechStreamEvents]:
+            try:
+                yield SpeechStreamEvents(
+                    event="speech.audio.delta",
+                    data=SpeechStreamAudioDelta(
+                        audio_data=base64.b64encode(b"part").decode()
+                    ),
+                )
+                await asyncio.Future()
+            finally:
+                cleanup_entered.set()
+                await release_cleanup.wait()
+
+    client.audio.speech.complete_async.return_value = _SlowCleanupStream()
+    provider_task = asyncio.create_task(
+        entity.async_get_tts_audio("In flight", "en-US", {})
+    )
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+
+    remove_task = asyncio.create_task(entity.async_will_remove_from_hass())
+    await cleanup_entered.wait()
+
+    async def late_source() -> AsyncGenerator[str]:
+        yield "Mid drain"
+
+    with pytest.raises(HomeAssistantError):
+        await entity.async_get_tts_audio("Mid drain", "en-US", {})
+    mid_drain_gen = late_source()
+    with pytest.raises(HomeAssistantError):
+        await entity.async_stream_tts_audio(
+            tts.TTSAudioRequest("en-US", {}, mid_drain_gen)
+        )
+    assert mid_drain_gen.ag_frame is None
+    assert client.audio.speech.complete_async.await_count == 1
+
+    release_cleanup.set()
+    await remove_task
+    with pytest.raises(asyncio.CancelledError):
+        await provider_task
+    assert not entity._active_tasks
+
+
+async def test_standard_tts_cancels_normalization_on_entity_removal(
+    hass: HomeAssistant,
+    tts_component: tuple[MockConfigEntry, MagicMock],
+) -> None:
+    """Removal cancels active Standard loudness normalization cleanly."""
+    _entry, client = tts_component
+    entity = _entity(hass)
+
+    norm_started = asyncio.Event()
+
+    async def slow_normalize(*_args: object, **_kwargs: object) -> bytes:
+        norm_started.set()
+        await asyncio.Future()
+        return b""
+
+    client.audio.speech.complete_async.return_value = _speech_stream(
+        base64.b64encode(b"provider WAV").decode()
+    )
+    with (
+        patch.object(entity._normalizer, "async_normalize", side_effect=slow_normalize),
+        patch.object(entity.coordinator, "mark_connected") as mark_connected,
+    ):
+        norm_task = asyncio.create_task(
+            entity.async_get_tts_audio(
+                "Normalize me", "en-US", {CONF_NORMALIZE_AUDIO: True}
+            )
+        )
+        await norm_started.wait()
+        await entity.async_will_remove_from_hass()
+        with pytest.raises(asyncio.CancelledError):
+            await norm_task
+        mark_connected.assert_not_called()
+    assert not entity._active_tasks
+
+
+async def test_standard_tts_revalidates_capability_before_submission(
+    hass: HomeAssistant,
+    tts_component: tuple[MockConfigEntry, MagicMock],
+) -> None:
+    """Standard TTS rechecks speech capability and provider format before sending."""
+    _entry, client = tts_component
+    entity = _entity(hass)
+
+    # 1. Capability withdrawal while buffering streaming text blocks submission.
+    chunk_sent = asyncio.Event()
+    release_source = asyncio.Event()
+
+    async def paused_source() -> AsyncGenerator[str]:
+        yield "Hello "
+        chunk_sent.set()
+        await release_source.wait()
+        yield "world"
+
+    stream_task = asyncio.create_task(
+        entity.async_stream_tts_audio(
+            tts.TTSAudioRequest("en-US", {CONF_NORMALIZE_AUDIO: True}, paused_source())
+        )
+    )
+    await chunk_sent.wait()
+    entity.coordinator.async_set_updated_data(
+        [
+            MistralModel(
+                id=entity.model,
+                audio_speech=True,
+                audio_speech_modes=("offline",),
+                audio_speech_formats=("mp3",),
+            )
+        ]
+    )
+    release_source.set()
+    with pytest.raises(HomeAssistantError) as fmt_err:
+        await stream_task
+    assert fmt_err.value.translation_key == "tts_format_unsupported"
+    client.audio.speech.complete_async.assert_not_awaited()
+
+    # 2. Capability withdrawal between direct-call admission and task start.
+    entity.coordinator.async_set_updated_data(
+        [
+            MistralModel(
+                id=entity.model,
+                audio_speech=True,
+                audio_speech_modes=("offline",),
+                audio_speech_formats=("mp3", "wav"),
+            )
+        ]
+    )
+    direct_task = asyncio.create_task(
+        entity.async_get_tts_audio("Direct speech", "en-US", {})
+    )
+    await asyncio.sleep(0)
+    entity.coordinator.async_set_updated_data(
+        [MistralModel(id=entity.model, audio_speech=False)]
+    )
+    with pytest.raises(HomeAssistantError) as revoked_err:
+        await direct_task
+    assert revoked_err.value.translation_key == "model_no_speech"
+    client.audio.speech.complete_async.assert_not_awaited()
+
+
+async def test_standard_tts_closes_primed_input_on_cancel_before_start(
+    hass: HomeAssistant,
+    tts_component: tuple[MockConfigEntry, MagicMock],
+) -> None:
+    """Cancelling Standard streaming before its child task starts closes input."""
+    entry, client = tts_component
+    entity = _entity(hass)
+
+    closed_first = False
+
+    async def primed_first() -> AsyncGenerator[str]:
+        nonlocal closed_first
+        try:
+            yield "primed"
+            yield "rest"
+        finally:
+            closed_first = True
+
+    gen_first = primed_first()
+    assert await anext(gen_first) == "primed"
+    assert not closed_first
+
+    # Child task created inside _async_track_request, then cancelled before step 1.
+    stream_task = asyncio.create_task(
+        entity.async_stream_tts_audio(tts.TTSAudioRequest("en-US", {}, gen_first))
+    )
+    await asyncio.sleep(0)
+    await entity.async_will_remove_from_hass()
+    assert closed_first
+    assert gen_first.ag_frame is None
+    with pytest.raises(asyncio.CancelledError):
+        await stream_task
+    client.audio.speech.complete_async.assert_not_awaited()
+
+    # Consecutive scheduling (no yield between create_task calls) also closes input.
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    entity = _entity(hass)
+
+    closed_second = False
+
+    async def primed_second() -> AsyncGenerator[str]:
+        nonlocal closed_second
+        try:
+            yield "primed"
+            yield "rest"
+        finally:
+            closed_second = True
+
+    gen_second = primed_second()
+    assert await anext(gen_second) == "primed"
+
+    stream_task_2 = asyncio.create_task(
+        entity.async_stream_tts_audio(tts.TTSAudioRequest("en-US", {}, gen_second))
+    )
+    remove_task_2 = asyncio.create_task(entity.async_will_remove_from_hass())
+    await remove_task_2
+    with pytest.raises((asyncio.CancelledError, HomeAssistantError)):
+        await stream_task_2
+    assert closed_second
+    assert gen_second.ag_frame is None
+    client.audio.speech.complete_async.assert_not_awaited()

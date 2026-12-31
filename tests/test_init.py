@@ -33,6 +33,7 @@ from custom_components.mistral_conversation import (
 )
 from custom_components.mistral_conversation.api import MistralClientResources
 from custom_components.mistral_conversation.const import (
+    CONF_ADDITIONAL_LANGUAGES,
     CONF_ASSIST_VOCABULARY,
     CONF_CUSTOM_VOCABULARY,
     CONF_IMAGE_MODEL,
@@ -302,7 +303,7 @@ async def test_migration_normalizes_preview_data(
 
     assert await async_migrate_entry(hass, entry)
 
-    assert entry.minor_version == 10
+    assert entry.minor_version == 11
     chat_only, legacy = [
         subentry
         for subentry in entry.subentries.values()
@@ -370,7 +371,7 @@ async def test_migration_does_not_duplicate_voice_platform_subentries(
 
     assert await async_migrate_entry(hass, entry)
 
-    assert entry.minor_version == 10
+    assert entry.minor_version == 11
     assert [subentry.subentry_type for subentry in entry.subentries.values()].count(
         SUBENTRY_TYPE_AI_TASK
     ) == 1
@@ -408,7 +409,7 @@ async def test_migration_preserves_account_region(hass, saved):
     )
     entry.add_to_hass(hass)
     assert await async_migrate_entry(hass, entry)
-    assert entry.minor_version == 10
+    assert entry.minor_version == 11
     assert entry.data == {CONF_API_KEY: "test-api-key", CONF_REGION: "global", **saved}
     before = entry.as_dict()
     assert await async_migrate_entry(hass, entry)
@@ -444,13 +445,14 @@ async def test_migration_preserves_transcription_language(
     subentry = next(iter(entry.subentries.values()))
     subentry_id = subentry.subentry_id
     assert await async_migrate_entry(hass, entry)
-    assert entry.minor_version == 10
+    assert entry.minor_version == 11
     assert entry.subentries[subentry_id] is subentry
     assert subentry.title == "Existing microphone"
     assert subentry.unique_id == "test-microphone"
     assert subentry.data == {
         **original,
         CONF_TRANSCRIPTION_LANGUAGE: selection or "legacy",
+        CONF_ADDITIONAL_LANGUAGES: "",
         CONF_CUSTOM_VOCABULARY: "",
         CONF_ASSIST_VOCABULARY: False,
     }
@@ -482,16 +484,17 @@ async def test_migration_keeps_existing_tts_audio_unchanged(
     subentry = next(iter(entry.subentries.values()))
 
     assert await async_migrate_entry(hass, entry)
-    assert entry.minor_version == 10
+    assert entry.minor_version == 11
     assert subentry.data == {
         CONF_MODEL: DEFAULT_TTS_MODEL,
         CONF_VOICE_ID: "voice-1",
         CONF_SYNTHESIS_MODE: "standard",
+        CONF_ADDITIONAL_LANGUAGES: "",
         CONF_NORMALIZE_AUDIO: False,
         CONF_TARGET_LOUDNESS: DEFAULT_TARGET_LOUDNESS,
     }
     assert await async_migrate_entry(hass, entry)
-    assert entry.minor_version == 10
+    assert entry.minor_version == 11
     assert len(entry.subentries) == 1
 
 
@@ -524,10 +527,18 @@ async def test_migration_preserves_speech_settings_and_subentry_ids(hass, saved_
     assert await async_migrate_entry(hass, entry)
     assert tuple(entry.subentries) == before
     subentry = next(iter(entry.subentries.values()))
-    assert subentry.data == {**original, CONF_SYNTHESIS_MODE: saved_mode or "standard"}
-    assert entry.minor_version == 10
+    assert subentry.data == {
+        **original,
+        CONF_SYNTHESIS_MODE: saved_mode or "standard",
+        CONF_ADDITIONAL_LANGUAGES: "",
+    }
+    assert entry.minor_version == 11
     assert await async_migrate_entry(hass, entry)
-    assert subentry.data == {**original, CONF_SYNTHESIS_MODE: saved_mode or "standard"}
+    assert subentry.data == {
+        **original,
+        CONF_SYNTHESIS_MODE: saved_mode or "standard",
+        CONF_ADDITIONAL_LANGUAGES: "",
+    }
 
 
 @pytest.mark.parametrize("explicit", [False, True])
@@ -562,7 +573,7 @@ async def test_migration_materializes_old_defaults_and_preserves_settings(
     )
     entry.add_to_hass(hass)
     assert await async_migrate_entry(hass, entry)
-    assert entry.minor_version == 10
+    assert entry.minor_version == 11
     by_type = {
         subentry.subentry_type: dict(subentry.data)
         for subentry in entry.subentries.values()
@@ -575,6 +586,7 @@ async def test_migration_materializes_old_defaults_and_preserves_settings(
             CONF_MODEL: DEFAULT_STT_MODEL,
             CONF_TRANSCRIPTION_MODE: "auto",
             CONF_TRANSCRIPTION_LANGUAGE: "legacy",
+            CONF_ADDITIONAL_LANGUAGES: "",
             CONF_CUSTOM_VOCABULARY: "",
             CONF_ASSIST_VOCABULARY: False,
         }
@@ -628,7 +640,7 @@ async def test_migration_preserves_web_search_setting(
         if sub.subentry_type == SUBENTRY_TYPE_AI_TASK
     )
     assert await async_migrate_entry(hass, entry)
-    assert entry.minor_version == 10
+    assert entry.minor_version == 11
     assert conv_subentry.data == {**original, CONF_WEB_SEARCH: saved_mode or "off"}
     assert CONF_WEB_SEARCH not in ai_task_subentry.data
     before = entry.as_dict()
@@ -692,7 +704,7 @@ async def test_migration_1_10_adds_stt_vocabulary_defaults_and_preserves_explici
     before_ids = tuple(entry.subentries)
 
     assert await async_migrate_entry(hass, entry)
-    assert entry.minor_version == 10
+    assert entry.minor_version == 11
     assert tuple(entry.subentries) == before_ids
 
     by_title = {sub.title: sub for sub in entry.subentries.values()}
@@ -700,6 +712,7 @@ async def test_migration_1_10_adds_stt_vocabulary_defaults_and_preserves_explici
         CONF_MODEL: "voxtral-mini-transcribe-3-1",
         CONF_TRANSCRIPTION_MODE: "batch",
         CONF_TRANSCRIPTION_LANGUAGE: "fr",
+        CONF_ADDITIONAL_LANGUAGES: "",
         CONF_CUSTOM_VOCABULARY: "",
         CONF_ASSIST_VOCABULARY: False,
     }
@@ -707,6 +720,7 @@ async def test_migration_1_10_adds_stt_vocabulary_defaults_and_preserves_explici
         CONF_MODEL: "voxtral-mini-transcribe-realtime-3-1",
         CONF_TRANSCRIPTION_MODE: "realtime",
         CONF_TRANSCRIPTION_LANGUAGE: "pipeline",
+        CONF_ADDITIONAL_LANGUAGES: "",
         CONF_CUSTOM_VOCABULARY: "Klara Moreau",
         CONF_ASSIST_VOCABULARY: True,
     }

@@ -7,12 +7,18 @@ import base64
 import binascii
 import json
 import re
-from collections.abc import AsyncGenerator, AsyncIterable, Callable, Sequence
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterable,
+    AsyncIterator,
+    Callable,
+    Sequence,
+)
 from contextlib import aclosing, asynccontextmanager, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from types import TracebackType
-from typing import Protocol, cast
+from typing import Any, Protocol, cast
 from urllib.parse import parse_qs, urlencode, urlparse, urlsplit, urlunparse
 
 import httpcore2  # noqa: F401 -- HTTPX2 loads its transport lazily.
@@ -22,6 +28,8 @@ from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers.httpx_client import get_async_client
 from homeassistant.util.ssl import get_default_context
 from mistralai.client import Mistral, errors, models, utils
+from mistralai.client._hooks.sdkhooks import SDKHooks
+from mistralai.client._hooks.types import AfterSuccessContext, AfterSuccessHook
 
 # Load lazy SDK services through HA's integration import executor, before setup.
 from mistralai.client.audio import Audio  # noqa: F401
@@ -29,7 +37,7 @@ from mistralai.client.beta import Beta  # noqa: F401
 from mistralai.client.chat import Chat  # noqa: F401
 from mistralai.client.conversations import Conversations  # noqa: F401
 from mistralai.client.files import Files  # noqa: F401
-from mistralai.client.models import BaseModelCard, FTModelCard
+from mistralai.client.models import BaseModelCard, FTModelCard, UnknownModelListData
 from mistralai.client.models_ import Models  # noqa: F401
 from mistralai.client.types.basemodel import Unset
 from mistralai.extra.exceptions import RealtimeTranscriptionException
@@ -67,9 +75,18 @@ from .const import (
 )
 from .errors import (
     ImageDownloadError,
+    MalformedModelListError,
     RealtimeError,
     SpeechStreamError,
     classify_api_error,
+)
+from .languages import parse_provider_language_list
+from .usage import (
+    UsageSnapshot,
+    extract_chat_usage,
+    extract_speech_usage,
+    extract_transcription_usage,
+    sanitize_raw_usage_payload,
 )
 
 # The SDK's lazy exports do not cache resolved attributes. Merely importing
@@ -204,10 +221,11 @@ class MistralClientResources:
 
 @dataclass(frozen=True, slots=True)
 class ImageGenerationSources:
-    """Generated Files API IDs and storage URLs, excluded from representations."""
+    """Generated Files API IDs, storage URLs and confirmed usage."""
 
     file_ids: tuple[str, ...] = field(default=(), repr=False)
     urls: tuple[str, ...] = field(default=(), repr=False)
+    usage: UsageSnapshot = field(default_factory=UsageSnapshot, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -215,10 +233,107 @@ class RealtimeTranscriptionOptions:
     """Per-request Realtime STT options kept out of representations."""
 
     language: str | None = None
+    resolve_language: Callable[[], str | None] | None = field(default=None, repr=False)
     context_bias: Sequence[str] | None = field(default=None, repr=False)
     resolve_context_bias: Callable[[], Sequence[str] | None] | None = field(
         default=None, repr=False
     )
+    on_usage: Callable[[UsageSnapshot], None] | None = field(default=None, repr=False)
+
+
+_USAGE_SANITIZED_OPERATIONS: frozenset[str] = frozenset(
+    {
+        "audio_api_v1_transcriptions_post",
+        "agents_api_v1_conversations_start",
+    }
+)
+
+
+class _UsageSanitizingAfterSuccessHook(AfterSuccessHook):
+    """Strip non-integer raw JSON usage fields before SDK Pydantic coercion."""
+
+    def after_success(
+        self, hook_ctx: AfterSuccessContext, response: httpx2.Response
+    ) -> httpx2.Response:
+        if (
+            hook_ctx.operation_id not in _USAGE_SANITIZED_OPERATIONS
+            or response.status_code != 200
+        ):
+            return response
+        content_type = response.headers.get("content-type", "")
+        if "application/json" not in content_type.casefold():
+            return response
+        text = response.text
+        if '"usage"' not in text:
+            return response
+        try:
+            payload = json.loads(text)
+        except ValueError:
+            return response
+        if not sanitize_raw_usage_payload(payload):
+            return response
+        headers = response.headers.copy()
+        headers.pop("content-length", None)
+        headers.pop("content-encoding", None)
+        return httpx2.Response(
+            status_code=response.status_code,
+            headers=headers,
+            content=json.dumps(payload).encode("utf-8"),
+            request=getattr(response, "_request", None),
+        )
+
+
+def ensure_usage_sanitization_hook(client: Mistral) -> None:
+    """Attach the raw-usage sanitization hook idempotently on real SDK clients."""
+    sdk_config = getattr(client, "sdk_configuration", None)
+    if sdk_config is None or not hasattr(sdk_config, "__dict__"):
+        return
+    hooks = sdk_config.__dict__.get("_hooks")
+    if not isinstance(hooks, SDKHooks):
+        return
+    if any(
+        isinstance(hook, _UsageSanitizingAfterSuccessHook)
+        for hook in hooks.after_success_hooks
+    ):
+        return
+    hooks.register_after_success_hook(_UsageSanitizingAfterSuccessHook())
+
+
+class _SanitizingRealtimeWebsocket:
+    """Strip malformed raw JSON usage fields on incoming Realtime STT frames."""
+
+    def __init__(self, websocket: Any) -> None:
+        self._websocket = websocket
+
+    async def send(self, message: Any) -> Any:
+        return await self._websocket.send(message)
+
+    async def recv(self) -> Any:
+        return await self._websocket.recv()
+
+    async def close(self, *args: Any, **kwargs: Any) -> Any:
+        return await self._websocket.close(*args, **kwargs)
+
+    async def __aiter__(self) -> AsyncIterator[Any]:
+        async for msg in self._websocket:
+            text = (
+                msg.decode("utf-8", errors="replace")
+                if isinstance(msg, bytes | bytearray)
+                else msg
+            )
+            if isinstance(text, str) and '"usage"' in text:
+                try:
+                    payload = json.loads(text)
+                except ValueError:
+                    yield msg
+                    continue
+                if sanitize_raw_usage_payload(payload):
+                    yield json.dumps(payload)
+                    continue
+            yield msg
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._websocket, name)
 
 
 def _create_client(
@@ -230,6 +345,7 @@ def _create_client(
         server=region,
         async_client=http_client,
     )
+    ensure_usage_sanitization_hook(client)
     try:
         # Mistral also creates a sync HTTP client and lazily initializes services.
         # Do both here, including the audio service's speech/transcription/voices.
@@ -486,13 +602,20 @@ async def _connect_realtime(
                     _safe_error_code(getattr(event, "error", None)),
                 )
                 raise RealtimeError("Invalid Realtime session handshake")
-            connection = RealtimeConnection(websocket, event.session)
+            connection = RealtimeConnection(
+                cast(Any, _SanitizingRealtimeWebsocket(websocket)), event.session
+            )
             # Give documented Voxtral Realtime models more speech context while
             # leaving unknown, custom and future model IDs on provider defaults.
             delay_ms = (
                 REALTIME_STT_STREAMING_DELAY_MS
                 if model.casefold() in REALTIME_STT_MODELS
                 else None
+            )
+            resolved_language = (
+                options.resolve_language()
+                if options is not None and options.resolve_language is not None
+                else language
             )
             resolved_bias = (
                 options.resolve_context_bias()
@@ -503,17 +626,17 @@ async def _connect_realtime(
             await connection.update_session(
                 models.AudioFormat(encoding="pcm_s16le", sample_rate=16000),
                 context_bias=bias_terms,
-                language=language,
+                language=resolved_language,
                 target_streaming_delay_ms=delay_ms,
             )
             updated = parse_realtime_event(json.loads(await websocket.recv()))
-            _validate_realtime_stt_session(model, language, delay_ms, updated)
+            _validate_realtime_stt_session(model, resolved_language, delay_ms, updated)
             LOGGER.debug(
                 "Mistral Realtime STT session ready for model %s "
                 "(delay_ms=%s, language_pinned=%s, vocabulary_count=%d)",
                 model,
                 delay_ms,
-                language is not None,
+                resolved_language is not None,
                 len(bias_terms) if bias_terms else 0,
             )
         try:
@@ -559,7 +682,9 @@ async def _send_realtime_audio(
 
 
 async def _receive_realtime_text(
-    events: AsyncIterable[RealtimeEvent], sender: asyncio.Task[None]
+    events: AsyncIterable[RealtimeEvent],
+    sender: asyncio.Task[None],
+    on_usage: Callable[[UsageSnapshot], None] | None = None,
 ) -> str:
     """Require a well-formed final response after all audio has been sent."""
     async for event in events:
@@ -581,6 +706,8 @@ async def _receive_realtime_text(
                 LOGGER.debug("Mistral Realtime STT ended before audio input completed")
                 raise RealtimeError("Realtime transcription ended before audio input")
             sender.result()
+            if on_usage is not None:
+                on_usage(extract_transcription_usage(event.usage))
             if not event.text.strip():
                 LOGGER.debug("Mistral Realtime STT returned empty transcript")
                 raise RealtimeError("Realtime transcription returned empty text")
@@ -602,12 +729,13 @@ async def _transcribe_realtime(
     """Supervise upload and download so neither can mask the other's failure."""
     # The SDK event generator closes the socket in its finally block. Own its
     # lifetime here so the supervisor also waits for the closing handshake.
+    on_usage = options.on_usage if options is not None else None
     async with (
         _connect_realtime(client, model, options) as connection,
         aclosing(cast(AsyncGenerator[RealtimeEvent], connection.events())) as events,
     ):
         sender = asyncio.create_task(_send_realtime_audio(connection, stream))
-        receiver = asyncio.create_task(_receive_realtime_text(events, sender))
+        receiver = asyncio.create_task(_receive_realtime_text(events, sender, on_usage))
         try:
             done, _ = await asyncio.wait(
                 (sender, receiver), return_when=asyncio.FIRST_COMPLETED
@@ -805,7 +933,9 @@ async def _connect_realtime_speech(
 
 
 async def _send_speech_text(
-    connection: RealtimeSpeechConnection, text: AsyncGenerator[str]
+    connection: RealtimeSpeechConnection,
+    text: AsyncGenerator[str],
+    check_allowed: Callable[[], None] | None = None,
 ) -> None:
     """Forward bounded deltas verbatim and end exactly one generation."""
     size = 0
@@ -825,10 +955,14 @@ async def _send_speech_text(
             )
             raise SpeechStreamError("tts_text_too_long")
         if delta:
+            if check_allowed is not None:
+                check_allowed()
             await connection.send_text(delta)
     if not size:
         LOGGER.debug("Mistral Realtime TTS text stream was empty")
         raise SpeechStreamError("tts_response_empty")
+    if check_allowed is not None:
+        check_allowed()
     await connection.end()
 
 
@@ -869,6 +1003,7 @@ async def _receive_speech_audio(
     connection: RealtimeSpeechConnection,
     sender: asyncio.Task[None],
     queue: _SpeechAudioBuffer,
+    on_usage: Callable[[UsageSnapshot], None] | None = None,
 ) -> None:
     """Require the provider's final event, then close this one-generation socket."""
     size = 0
@@ -913,6 +1048,8 @@ async def _receive_speech_audio(
                     )
                     raise SpeechStreamError("tts_response_invalid")
                 sender.result()
+                if on_usage is not None:
+                    on_usage(extract_speech_usage(event.usage))
                 if not size:
                     LOGGER.debug(
                         "Mistral Realtime TTS finished without audio (deltas=%d)",
@@ -967,31 +1104,35 @@ def _speech_transport_error(err: Exception) -> RealtimeError:
 
 
 @dataclass(frozen=True, slots=True)
-class _RealtimeSpeechRequest:
+class RealtimeSpeechRequest:
     """Validated provider settings and the owned incremental text input."""
 
     model: str
     voice_id: str
     output_format: models.SpeechOutputFormat
     text: AsyncGenerator[str]
+    on_usage: Callable[[UsageSnapshot], None] | None = field(default=None, repr=False)
+    check_allowed: Callable[[], None] | None = field(default=None, repr=False)
 
 
 async def _run_realtime_speech(
     client: Mistral,
-    request: _RealtimeSpeechRequest,
+    request: RealtimeSpeechRequest,
     queue: _SpeechAudioBuffer,
 ) -> None:
     """Supervise both directions under a deadline independent of the consumer."""
     try:
         async with asyncio.timeout(REQUEST_TIMEOUT_MS / 1000):
+            if request.check_allowed is not None:
+                request.check_allowed()
             async with _connect_realtime_speech(
                 client, request.model, request.voice_id, request.output_format
             ) as connection:
                 sender = asyncio.create_task(
-                    _send_speech_text(connection, request.text)
+                    _send_speech_text(connection, request.text, request.check_allowed)
                 )
                 receiver = asyncio.create_task(
-                    _receive_speech_audio(connection, sender, queue)
+                    _receive_speech_audio(connection, sender, queue, request.on_usage)
                 )
                 try:
                     await asyncio.gather(sender, receiver)
@@ -1026,20 +1167,13 @@ async def _run_realtime_speech(
             await request.text.aclose()
 
 
-async def async_stream_speech(
+async def async_stream_speech_request(
     client: Mistral,
-    model: str,
-    voice_id: str,
-    output_format: models.SpeechOutputFormat,
-    text: AsyncGenerator[str],
+    request: RealtimeSpeechRequest,
 ) -> AsyncGenerator[bytes]:
     """Start bounded speech before the complete text or audio is available."""
     queue = _SpeechAudioBuffer()
-    producer = asyncio.create_task(
-        _run_realtime_speech(
-            client, _RealtimeSpeechRequest(model, voice_id, output_format, text), queue
-        )
-    )
+    producer = asyncio.create_task(_run_realtime_speech(client, request, queue))
     pending: asyncio.Task[bytes] | None = None
     try:
         while True:
@@ -1064,14 +1198,30 @@ async def async_stream_speech(
         producer.cancel()
         if pending is not None:
             pending.cancel()
-        await asyncio.gather(
+        cleanup = asyncio.gather(
             producer,
             *((pending,) if pending is not None else ()),
             return_exceptions=True,
         )
-        # A task cancelled before its first step never enters its own finally.
-        with suppress(Exception):
-            await text.aclose()
+        try:
+            await asyncio.shield(cleanup)
+        finally:
+            # A task cancelled before its first step never enters its own finally.
+            with suppress(Exception):
+                await request.text.aclose()
+
+
+def async_stream_speech(
+    client: Mistral,
+    model: str,
+    voice_id: str,
+    output_format: models.SpeechOutputFormat,
+    text: AsyncGenerator[str],
+) -> AsyncGenerator[bytes]:
+    """Stream bounded speech using the 5-argument public helper."""
+    return async_stream_speech_request(
+        client, RealtimeSpeechRequest(model, voice_id, output_format, text)
+    )
 
 
 def _optional_datetime(value: object) -> datetime | None:
@@ -1079,7 +1229,11 @@ def _optional_datetime(value: object) -> datetime | None:
     return value if isinstance(value, datetime) else None
 
 
-def _parse_model(model: BaseModelCard | FTModelCard) -> MistralModel | None:
+def _parse_model(
+    model: BaseModelCard | FTModelCard,
+    *,
+    previous_model: MistralModel | None = None,
+) -> MistralModel | None:
     """Convert a generated SDK model card into stable integration metadata."""
     if isinstance(model, FTModelCard) and model.archived:
         return None
@@ -1096,6 +1250,7 @@ def _parse_model(model: BaseModelCard | FTModelCard) -> MistralModel | None:
 
     transcription_modes: tuple[str, ...] | None = None
     transcription_context_bias: bool | None = None
+    transcription_languages: tuple[str, ...] | None = None
     if isinstance(transcription, models.AudioTranscriptionCapabilities):
         if transcription.modes is not None:
             transcription_modes = tuple(transcription.modes)
@@ -1105,6 +1260,25 @@ def _parse_model(model: BaseModelCard | FTModelCard) -> MistralModel | None:
             transcription.context_bias, bool
         ):
             transcription_context_bias = transcription.context_bias
+        # Distinguish omitted/null (unknown) from explicit [] (cannot set language)
+        # and malformed non-empty lists (preserve prior restrictions or fail closed).
+        if "languages" in transcription.model_fields_set:
+            parsed_languages, malformed = parse_provider_language_list(
+                transcription.languages
+            )
+            if malformed:
+                LOGGER.debug(
+                    "Ignoring malformed Mistral transcription language list "
+                    "for model %s",
+                    model.id,
+                )
+                transcription_languages = (
+                    previous_model.audio_transcription_languages
+                    if previous_model is not None
+                    else ()
+                )
+            else:
+                transcription_languages = parsed_languages
 
     return MistralModel(
         id=model.id,
@@ -1116,6 +1290,7 @@ def _parse_model(model: BaseModelCard | FTModelCard) -> MistralModel | None:
         audio_transcription_realtime=bool(capabilities.audio_transcription_realtime),
         audio_transcription_modes=transcription_modes,
         audio_transcription_context_bias=transcription_context_bias,
+        audio_transcription_languages=transcription_languages,
         audio_speech=bool(capabilities.audio_speech),
         audio_speech_modes=(
             tuple(speech.modes)
@@ -1144,22 +1319,85 @@ def _parse_model(model: BaseModelCard | FTModelCard) -> MistralModel | None:
     )
 
 
-async def async_get_models(client: Mistral) -> list[MistralModel]:
+async def async_get_models(
+    client: Mistral,
+    *,
+    previous_models: Sequence[MistralModel] | None = None,
+) -> list[MistralModel]:
     """Return non-archived models with their authoritative usage capabilities."""
     response = await client.models.list_async(timeout_ms=SETUP_TIMEOUT_MS)
-    models: list[MistralModel] = []
+    if response is None or not isinstance(response.data, list):
+        raise MalformedModelListError("Mistral model list response omitted data")
+    parsed_models: list[MistralModel] = []
+    parsed_ids: set[str] = set()
+    previous_by_id = {model.id.casefold(): model for model in (previous_models or ())}
+    malformed_ids: list[str] = []
+    unrecognized_cards = 0
 
-    for provider_model in response.data or []:
+    for provider_model in response.data:
         if not isinstance(provider_model, BaseModelCard | FTModelCard):
+            unrecognized_cards += 1
+            if isinstance(provider_model, UnknownModelListData) and isinstance(
+                provider_model.raw, dict
+            ):
+                raw_id = provider_model.raw.get("id")
+                if isinstance(raw_id, str) and raw_id.strip():
+                    malformed_ids.append(raw_id.strip())
             LOGGER.debug(
                 "Ignoring an unsupported Mistral model-card variant: %s",
                 type(provider_model).__name__,
             )
             continue
-        if (model := _parse_model(provider_model)) is not None:
-            models.append(model)
+        previous_model = previous_by_id.get(provider_model.id.casefold())
+        if previous_model is not None and previous_model.superseded_id:
+            previous_model = None
+        if (
+            model := _parse_model(provider_model, previous_model=previous_model)
+        ) is not None:
+            parsed_models.append(model)
+            parsed_ids.add(model.id.casefold())
 
-    return sorted(models, key=lambda model: model.id.casefold())
+    if unrecognized_cards > 0 and not parsed_models:
+        raise MalformedModelListError(
+            "Mistral model list contained unsupported model cards and no usable models"
+        )
+
+    # Freshly parsed model IDs and aliases always take precedence over retained
+    # metadata from malformed cards, and stale positive context_bias flags are
+    # downgraded to unknown so vocabulary hints are never sent unconfirmed.
+    fresh_claimed = parsed_ids | {
+        alias.casefold() for model in parsed_models for alias in model.aliases
+    }
+    retained_ids: set[str] = set()
+    for malformed_id in malformed_ids:
+        folded = malformed_id.casefold()
+        if folded in parsed_ids or folded in retained_ids:
+            continue
+        previous = previous_by_id.get(folded)
+        if previous is not None:
+            retained_aliases = tuple(
+                alias
+                for alias in previous.aliases
+                if alias.casefold() not in fresh_claimed
+            )
+            id_superseded = previous.superseded_id or folded in fresh_claimed
+            if id_superseded and not retained_aliases:
+                continue
+            retained_context_bias = (
+                False if previous.audio_transcription_context_bias is False else None
+            )
+            parsed_models.append(
+                replace(
+                    previous,
+                    aliases=retained_aliases,
+                    audio_transcription_context_bias=retained_context_bias,
+                    retained_from_malformed=True,
+                    superseded_id=id_superseded,
+                )
+            )
+            retained_ids.add(folded)
+
+    return sorted(parsed_models, key=lambda model: model.id.casefold())
 
 
 async def async_get_voices(client: Mistral) -> list[MistralVoice]:
@@ -1200,6 +1438,7 @@ async def async_start_image_generation(
     client: Mistral, model: str, prompt: str, image_urls: list[str]
 ) -> ImageGenerationSources:
     """Return only generated files and structured image-tool result URLs."""
+    ensure_usage_sanitization_hook(client)
     content: list[models.MessageInputContentChunks] = [models.TextChunk(text=prompt)]
     content.extend(models.ImageURLChunk(image_url=url) for url in image_urls)
     inputs: list[models.InputEntries] = [
@@ -1241,7 +1480,11 @@ async def async_start_image_generation(
             ):
                 seen.add(chunk.file_id)
                 file_ids.append(chunk.file_id)
-    return ImageGenerationSources(file_ids=tuple(file_ids), urls=tuple(urls))
+    return ImageGenerationSources(
+        file_ids=tuple(file_ids),
+        urls=tuple(urls),
+        usage=extract_chat_usage(getattr(response, "usage", None)),
+    )
 
 
 def _image_tool_result_url(output: models.ToolExecutionEntry) -> str | None:

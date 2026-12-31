@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import gc
 import io
 import json
 import logging
 import wave
+import weakref
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
@@ -33,6 +35,10 @@ from custom_components.mistral_conversation.const import (
 from custom_components.mistral_conversation.errors import (
     RealtimeError,
     SpeechStreamError,
+)
+from custom_components.mistral_conversation.usage import (
+    RequestUsageAccumulator,
+    UsageSnapshot,
 )
 
 from .helpers import mistral_error
@@ -903,3 +909,421 @@ async def test_realtime_tts_debug_logs_sanitize_unrecognized_event_types(
     assert "raw_type=<unrecognized>" in caplog.text
     assert "Private Event" not in caplog.text
     assert "secret" not in caplog.text
+
+
+async def test_realtime_tts_revalidates_before_connect(
+    realtime_entity, speech_transport
+):
+    """Capability withdrawal before WS connect fails with translated error."""
+    _, socket, calls = speech_transport
+    closed = False
+
+    async def source():
+        nonlocal closed
+        try:
+            yield "Never connect"
+        finally:
+            closed = True
+
+    gen = source()
+    response = await realtime_entity.async_stream_tts_audio(
+        tts.TTSAudioRequest("en-US", {}, gen)
+    )
+    read_task = asyncio.create_task(anext(response.data_gen))
+    # Tick 1: _stream_realtime_audio schedules anext(stream).
+    # Tick 2: async_stream_speech_request schedules producer before it runs.
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    realtime_entity.coordinator.async_set_updated_data(
+        [MistralModel(id=realtime_entity.model, audio_speech=False)]
+    )
+    with pytest.raises(HomeAssistantError) as err:
+        await read_task
+    assert err.value.translation_key == "model_no_speech"
+    assert not calls
+    assert not socket.sent
+    assert gen.ag_frame is None
+    assert not closed  # unstarted generator closes cleanly via aclose()
+
+
+async def test_realtime_tts_revalidates_before_sending_text(
+    realtime_entity, speech_transport
+):
+    """Capability withdrawal while awaiting text blocks send_text and closes WS."""
+    _, socket, calls = speech_transport
+    waiting_for_text = asyncio.Event()
+    release_text = asyncio.Event()
+    closed = False
+
+    async def delayed_source():
+        nonlocal closed
+        try:
+            waiting_for_text.set()
+            await release_text.wait()
+            yield "Never send"
+        finally:
+            closed = True
+
+    gen = delayed_source()
+    response = await realtime_entity.async_stream_tts_audio(
+        tts.TTSAudioRequest("en-US", {}, gen)
+    )
+    read_task = asyncio.create_task(anext(response.data_gen))
+    await waiting_for_text.wait()
+    assert len(calls) == 1
+
+    realtime_entity.coordinator.async_set_updated_data(
+        [MistralModel(id=realtime_entity.model, audio_speech=False)]
+    )
+    release_text.set()
+
+    with pytest.raises(HomeAssistantError) as err:
+        await read_task
+    assert err.value.translation_key == "model_no_speech"
+    assert not any(msg["type"] == "input_text.append" for msg in socket.sent)
+    assert socket.closed
+    assert closed
+    assert gen.ag_frame is None
+
+
+@pytest.mark.parametrize("trigger", ["cancel", "unload"])
+async def test_realtime_tts_closes_primed_text_on_early_cancel_or_unload(
+    realtime_entity, speech_transport, trigger
+):
+    """Early cancel or unload before anext(stream) starts still closes primed text."""
+    _, _, calls = speech_transport
+    closed = False
+
+    async def primed_source():
+        nonlocal closed
+        try:
+            yield "primed"
+            yield "second"
+        finally:
+            closed = True
+
+    gen = primed_source()
+    assert await anext(gen) == "primed"
+    assert not closed
+
+    response = await realtime_entity.async_stream_tts_audio(
+        tts.TTSAudioRequest("en-US", {}, gen)
+    )
+    read_task = asyncio.create_task(anext(response.data_gen))
+    # Tick 1: _stream_realtime_audio creates the anext(stream) task before it starts.
+    await asyncio.sleep(0)
+
+    if trigger == "cancel":
+        read_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await read_task
+    else:
+        await realtime_entity.async_will_remove_from_hass()
+        assert closed
+        assert gen.ag_frame is None
+        with pytest.raises(asyncio.CancelledError):
+            await read_task
+
+    assert closed
+    assert gen.ag_frame is None
+    assert not calls
+
+
+async def test_realtime_tts_blocks_connect_when_unload_begins_before_producer_runs(
+    realtime_entity, speech_transport
+):
+    """Unload before producer starts cancels before opening a WebSocket."""
+    _, socket, calls = speech_transport
+    response = await realtime_entity.async_stream_tts_audio(
+        tts.TTSAudioRequest("en-US", {}, text("Never connect"))
+    )
+    read_task = asyncio.create_task(anext(response.data_gen))
+    # Tick 1: _stream_realtime_audio schedules anext(stream).
+    # Tick 2: async_stream_speech_request schedules producer in the ready queue.
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+
+    await realtime_entity.async_will_remove_from_hass()
+    with pytest.raises(asyncio.CancelledError):
+        await read_task
+    assert not calls
+    assert not socket.sent
+
+
+@pytest.mark.parametrize("send_second_delta", [True, False])
+async def test_realtime_tts_blocks_paused_delta_and_end_during_unload(
+    realtime_entity, speech_transport, send_second_delta
+):
+    """Unload prevents a paused Realtime stream from sending another delta or end."""
+    _, socket, _ = speech_transport
+    socket.hold_end = True
+    paused = asyncio.Event()
+    release = asyncio.Event()
+
+    async def paused_source():
+        yield "first"
+        paused.set()
+        await release.wait()
+        if send_second_delta:
+            yield "second"
+
+    response = await realtime_entity.async_stream_tts_audio(
+        tts.TTSAudioRequest("en-US", {}, paused_source())
+    )
+    assert await anext(response.data_gen) == b"audio"
+    await paused.wait()
+
+    # Queue sender wakeup right as unload begins, before stream.aclose() runs.
+    release.set()
+    await realtime_entity.async_will_remove_from_hass()
+
+    appends = [msg["text"] for msg in socket.sent if msg["type"] == "input_text.append"]
+    assert appends == ["first"]
+    assert not any(msg["type"] == "input_text.end" for msg in socket.sent)
+    assert socket.closed
+
+
+@pytest.mark.parametrize("mode", ["aclose", "cancel"])
+async def test_realtime_tts_unstarted_response_immediate_aclose_and_cancel(
+    realtime_entity, speech_transport, mode
+):
+    """Unstarted responses close primed text on immediate aclose/cancel without leak."""
+    _, _, calls = speech_transport
+    closed = False
+
+    async def primed_source():
+        nonlocal closed
+        try:
+            yield "primed"
+            yield "rest"
+        finally:
+            closed = True
+
+    async def _exercise() -> weakref.ref[object]:
+        gen = primed_source()
+        ref = weakref.ref(gen)
+        assert await anext(gen) == "primed"
+
+        response = await realtime_entity.async_stream_tts_audio(
+            tts.TTSAudioRequest("en-US", {}, gen)
+        )
+        if mode == "aclose":
+            await response.data_gen.aclose()
+        else:
+            # Zero-tick immediate cancellation before first iteration.
+            read_task = asyncio.create_task(anext(response.data_gen))
+            read_task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await read_task
+
+        assert closed
+        assert gen.ag_frame is None
+        assert not list(realtime_entity._realtime_inputs)
+        return ref
+
+    gen_ref = await _exercise()
+    await asyncio.sleep(0)
+    gc.collect()
+    assert gen_ref() is None
+    assert not calls
+
+
+def _install_close_barrier(
+    socket: SpeechSocket,
+) -> tuple[asyncio.Event, asyncio.Event]:
+    """Pause socket.close() on a deterministic barrier until released."""
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    original_close = socket.close
+
+    async def delayed_close(**kwargs: object) -> None:
+        entered.set()
+        await release.wait()
+        await original_close(**kwargs)
+
+    socket.close = delayed_close  # type: ignore[method-assign]
+    return entered, release
+
+
+def _prime_prior_usage(entity) -> None:
+    """Seed non-null last_* usage so teardown finalization is observable."""
+    prior = RequestUsageAccumulator()
+    prior.record_call(
+        UsageSnapshot(
+            input_tokens=12,
+            output_tokens=7,
+            input_complete=True,
+            output_complete=True,
+        )
+    )
+    entity.coordinator.usage.record_request(entity.subentry.subentry_id, prior)
+    attrs = entity.extra_state_attributes
+    assert attrs["last_input_tokens"] == 12
+    assert attrs["last_output_tokens"] == 7
+
+
+@pytest.mark.parametrize("consumer_action", ["aclose", "resume"])
+async def test_realtime_tts_concurrent_teardown_unload_first(
+    realtime_entity, speech_transport, consumer_action
+):
+    """Unload-first teardown shares one close task without RuntimeError."""
+    _, socket, _ = speech_transport
+    socket.hold_end = True
+    close_entered, release_close = _install_close_barrier(socket)
+    _prime_prior_usage(realtime_entity)
+
+    response = await realtime_entity.async_stream_tts_audio(
+        tts.TTSAudioRequest("en-US", {}, text("Hello"))
+    )
+    assert await anext(response.data_gen) == b"audio"
+
+    remove_task = asyncio.create_task(realtime_entity.async_will_remove_from_hass())
+    await close_entered.wait()
+
+    if consumer_action == "aclose":
+        consumer_task = asyncio.create_task(response.data_gen.aclose())
+    else:
+        consumer_task = asyncio.create_task(anext(response.data_gen))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert not remove_task.done()
+    assert not consumer_task.done()
+
+    release_close.set()
+    await remove_task
+    if consumer_action == "aclose":
+        await consumer_task
+    else:
+        with pytest.raises(asyncio.CancelledError):
+            await consumer_task
+
+    assert socket.closed
+    assert not realtime_entity._realtime_streams
+    assert not realtime_entity._realtime_closes
+    attrs = realtime_entity.extra_state_attributes
+    assert attrs["last_input_tokens"] is None
+    assert attrs["last_output_tokens"] is None
+    assert attrs["total_input_tokens"] == 12
+    assert attrs["total_output_tokens"] == 7
+
+
+async def test_realtime_tts_concurrent_teardown_consumer_first(
+    realtime_entity, speech_transport
+):
+    """Consumer-first teardown keeps unload waiting until socket close finishes."""
+    _, socket, _ = speech_transport
+    socket.hold_end = True
+    close_entered, release_close = _install_close_barrier(socket)
+    _prime_prior_usage(realtime_entity)
+
+    response = await realtime_entity.async_stream_tts_audio(
+        tts.TTSAudioRequest("en-US", {}, text("Hello"))
+    )
+    assert await anext(response.data_gen) == b"audio"
+
+    consumer_task = asyncio.create_task(response.data_gen.aclose())
+    await close_entered.wait()
+
+    remove_task = asyncio.create_task(realtime_entity.async_will_remove_from_hass())
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert not socket.closed
+    assert not remove_task.done()
+
+    release_close.set()
+    await remove_task
+    await consumer_task
+
+    assert socket.closed
+    assert not realtime_entity._realtime_streams
+    assert not realtime_entity._realtime_closes
+    attrs = realtime_entity.extra_state_attributes
+    assert attrs["last_input_tokens"] is None
+    assert attrs["last_output_tokens"] is None
+
+
+async def test_realtime_tts_cancel_during_teardown_cleans_registry_and_usage(
+    realtime_entity, speech_transport
+):
+    """Cancelling consumer teardown still clears registry, commits usage and closes."""
+    _, socket, _ = speech_transport
+    socket.hold_end = True
+    close_entered, release_close = _install_close_barrier(socket)
+    _prime_prior_usage(realtime_entity)
+
+    response = await realtime_entity.async_stream_tts_audio(
+        tts.TTSAudioRequest("en-US", {}, text("Hello"))
+    )
+    assert await anext(response.data_gen) == b"audio"
+
+    consumer_task = asyncio.create_task(response.data_gen.aclose())
+    await close_entered.wait()
+
+    consumer_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await consumer_task
+
+    # Registry and usage cleanup ran despite cancellation; close task stays tracked.
+    assert not realtime_entity._realtime_streams
+    assert len(realtime_entity._realtime_closes) == 1
+    attrs = realtime_entity.extra_state_attributes
+    assert attrs["last_input_tokens"] is None
+    assert attrs["last_output_tokens"] is None
+
+    # Unload still awaits the shielded close task until the socket finishes closing.
+    remove_task = asyncio.create_task(realtime_entity.async_will_remove_from_hass())
+    await asyncio.sleep(0)
+    assert not socket.closed
+    assert not remove_task.done()
+
+    release_close.set()
+    await remove_task
+    assert socket.closed
+    assert not realtime_entity._realtime_streams
+    assert not realtime_entity._realtime_closes
+
+
+@pytest.mark.parametrize("order", ["unload_first", "cancel_first"])
+async def test_realtime_tts_handshake_concurrent_cancel_and_unload(
+    realtime_entity, speech_transport, order
+):
+    """Concurrent cancel and unload during handshake never interrupt socket close."""
+    _, socket, _ = speech_transport
+    # Block the initial handshake inside websocket.recv() after socket connects.
+    socket.messages.get_nowait()
+    close_entered, release_close = _install_close_barrier(socket)
+    _prime_prior_usage(realtime_entity)
+
+    response = await realtime_entity.async_stream_tts_audio(
+        tts.TTSAudioRequest("en-US", {}, text("Handshake"))
+    )
+    consumer_task = asyncio.create_task(anext(response.data_gen))
+    await socket.receiving.wait()
+
+    if order == "unload_first":
+        remove_task = asyncio.create_task(realtime_entity.async_will_remove_from_hass())
+        await close_entered.wait()
+        consumer_task.cancel()
+    else:
+        consumer_task.cancel()
+        await close_entered.wait()
+        remove_task = asyncio.create_task(realtime_entity.async_will_remove_from_hass())
+
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert not socket.closed
+    assert not remove_task.done()
+
+    release_close.set()
+    await remove_task
+    with pytest.raises(asyncio.CancelledError):
+        await consumer_task
+
+    assert socket.closed
+    assert not realtime_entity._realtime_read_tasks
+    assert not realtime_entity._realtime_streams
+    assert not realtime_entity._realtime_closes
+    assert not realtime_entity._cancelled_realtime_tasks
+    attrs = realtime_entity.extra_state_attributes
+    assert attrs["last_input_tokens"] is None
+    assert attrs["last_output_tokens"] is None

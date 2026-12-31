@@ -46,11 +46,18 @@ from homeassistant.helpers.selector import (
     TextSelectorType,
 )
 from homeassistant.helpers.typing import VolDictType
-from mistralai.client.errors import MistralError, NoResponseError
+from mistralai.client.errors import (
+    MistralError,
+    NoResponseError,
+    ResponseValidationError,
+)
 
 from .api import async_get_voices, async_validate_api_key
 from .const import (
     API_REGIONS,
+    CONF_ADDITIONAL_LANGUAGES,
+    CONF_ADDITIONAL_LANGUAGES_SCOPE,
+    CONF_APPLY_ADDITIONAL_LANGUAGES,
     CONF_ASSIST_VOCABULARY,
     CONF_CUSTOM_VOCABULARY,
     CONF_IMAGE_MODEL,
@@ -101,7 +108,16 @@ from .const import (
     validate_target_loudness,
 )
 from .coordinator import MistralConfigEntry, MistralCoordinator
-from .errors import api_error_message, classify_api_error
+from .errors import MalformedModelListError, api_error_message, classify_api_error
+from .languages import (
+    AdditionalLanguagesValidationError,
+    LanguageOperation,
+    LanguageScope,
+    ResolvedLanguages,
+    resolve_model_languages,
+    scope_matches,
+    validate_additional_languages,
+)
 from .model_catalog import (
     MODEL_PRESETS,
     ModelUsage,
@@ -110,7 +126,6 @@ from .model_catalog import (
     validate_model_options,
 )
 from .reasoning import fixed_reasoning_setting, is_mistral_5, reasoning_options
-from .transcription import TRANSCRIPTION_LANGUAGES
 from .vocabulary import VocabularyValidationError, validate_custom_vocabulary
 
 if TYPE_CHECKING:
@@ -131,14 +146,128 @@ _CHAT_ADVANCED_FIELDS: Final = (
 _STT_ADVANCED_FIELDS: Final = (
     CONF_TRANSCRIPTION_MODE,
     CONF_TRANSCRIPTION_LANGUAGE,
+    CONF_ADDITIONAL_LANGUAGES,
     CONF_CUSTOM_VOCABULARY,
     CONF_ASSIST_VOCABULARY,
 )
 _TTS_ADVANCED_FIELDS: Final = (
     CONF_SYNTHESIS_MODE,
+    CONF_ADDITIONAL_LANGUAGES,
     CONF_NORMALIZE_AUDIO,
     CONF_TARGET_LOUDNESS,
 )
+
+
+def _has_inactive_additional_languages(
+    persisted: Mapping[str, Any],
+    scope: LanguageScope,
+    *,
+    allows_override: bool,
+) -> bool:
+    """Return True when saved additions exist for a different scope and can reapply."""
+    if not allows_override:
+        return False
+    persisted_raw = persisted.get(CONF_ADDITIONAL_LANGUAGES, "")
+    if not isinstance(persisted_raw, str) or not persisted_raw.strip():
+        return False
+    persisted_scope = persisted.get(CONF_ADDITIONAL_LANGUAGES_SCOPE)
+    return isinstance(persisted_scope, Mapping) and not scope_matches(
+        persisted_scope, scope.model_id, scope.region, scope.operation
+    )
+
+
+def _apply_additional_languages(
+    user_input: dict[str, Any],
+    data: dict[str, Any],
+    persisted: Mapping[str, Any],
+    scope: LanguageScope,
+    *,
+    allows_override: bool,
+) -> None:
+    """Validate and scope Advanced language additions without silent transfer."""
+    data.pop(CONF_APPLY_ADDITIONAL_LANGUAGES, None)
+    persisted_raw = persisted.get(CONF_ADDITIONAL_LANGUAGES, "")
+    persisted_text = persisted_raw if isinstance(persisted_raw, str) else ""
+    persisted_scope = persisted.get(CONF_ADDITIONAL_LANGUAGES_SCOPE)
+    raw_advanced = user_input.get(SECTION_ADVANCED)
+
+    if not isinstance(raw_advanced, Mapping):
+        data[CONF_ADDITIONAL_LANGUAGES] = persisted_text
+        if persisted_text and isinstance(persisted_scope, Mapping):
+            data[CONF_ADDITIONAL_LANGUAGES_SCOPE] = dict(persisted_scope)
+        else:
+            data.pop(CONF_ADDITIONAL_LANGUAGES_SCOPE, None)
+        return
+
+    explicitly_reapply = bool(raw_advanced.get(CONF_APPLY_ADDITIONAL_LANGUAGES, False))
+    normalized = validate_additional_languages(
+        raw_advanced.get(CONF_ADDITIONAL_LANGUAGES, "")
+    )
+    data[CONF_ADDITIONAL_LANGUAGES] = normalized
+    if not normalized:
+        data.pop(CONF_ADDITIONAL_LANGUAGES_SCOPE, None)
+        return
+
+    try:
+        persisted_normalized = validate_additional_languages(persisted_text)
+    except AdditionalLanguagesValidationError:
+        persisted_normalized = ""
+    unchanged_persisted = bool(persisted_normalized) and (
+        normalized == persisted_normalized
+    )
+
+    if not allows_override:
+        if unchanged_persisted and not explicitly_reapply:
+            if isinstance(persisted_scope, Mapping):
+                data[CONF_ADDITIONAL_LANGUAGES_SCOPE] = dict(persisted_scope)
+            else:
+                data.pop(CONF_ADDITIONAL_LANGUAGES_SCOPE, None)
+            return
+        raise AdditionalLanguagesValidationError("additional_languages_not_allowed")
+
+    if (
+        unchanged_persisted
+        and not explicitly_reapply
+        and isinstance(persisted_scope, Mapping)
+        and not scope_matches(
+            persisted_scope, scope.model_id, scope.region, scope.operation
+        )
+    ):
+        data[CONF_ADDITIONAL_LANGUAGES_SCOPE] = dict(persisted_scope)
+        return
+
+    data[CONF_ADDITIONAL_LANGUAGES_SCOPE] = scope.as_dict()
+
+
+def _validate_stt_language_choice(
+    data: dict[str, Any],
+    transport: str,
+    resolved: ResolvedLanguages,
+    *,
+    allow_legacy: bool,
+) -> str | None:
+    """Validate and normalize the selected STT transcription language."""
+    raw = data[CONF_TRANSCRIPTION_LANGUAGE]
+    if not isinstance(raw, str) or not (selection := raw.strip()):
+        return "invalid_transcription_language"
+    data[CONF_TRANSCRIPTION_LANGUAGE] = selection
+
+    error: str | None = None
+    if selection == "legacy":
+        if not allow_legacy:
+            error = "invalid_transcription_language"
+        elif transport == "batch" and not resolved.can_pin_language:
+            error = "language_pinning_unsupported"
+    elif selection == "auto":
+        error = None
+    elif not resolved.can_pin_language:
+        error = "language_pinning_unsupported"
+    elif selection != "pipeline":
+        if (matched := resolved.match_selectable_code(selection)) is None:
+            error = "invalid_transcription_language"
+        else:
+            data[CONF_TRANSCRIPTION_LANGUAGE] = matched
+    return error
 
 
 def _merge_section_input(
@@ -362,7 +491,7 @@ class MistralConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Mistral AI Conversation."""
 
     VERSION = 1
-    MINOR_VERSION = 10
+    MINOR_VERSION = 11
 
     @classmethod
     @callback
@@ -386,6 +515,8 @@ class MistralConfigFlow(ConfigFlow, domain=DOMAIN):
         self._async_abort_entries_match(match)
         try:
             await async_validate_api_key(self.hass, api_key, region)
+        except MalformedModelListError, ResponseValidationError:
+            return {"base": "invalid_model_list"}
         except (MistralError, NoResponseError, httpx2.HTTPError, TimeoutError) as err:
             return {"base": _connection_error_key(err)}
         except Exception as err:
@@ -779,6 +910,7 @@ class STTSubentryFlowHandler(ConfigSubentryFlow):
     """Handle Mistral speech-to-text subentries."""
 
     options: dict[str, Any]
+    _persisted_options: dict[str, Any]
 
     @property
     def _is_new(self) -> bool:
@@ -790,14 +922,101 @@ class STTSubentryFlowHandler(ConfigSubentryFlow):
     ) -> SubentryFlowResult:
         """Create a speech-to-text entity."""
         self.options = DEFAULT_NEW_STT_OPTIONS.copy()
+        self._persisted_options = {}
         return await self.async_step_init(user_input)
 
     async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None
     ) -> SubentryFlowResult:
         """Reconfigure a speech-to-text entity."""
-        self.options = dict(self._get_reconfigure_subentry().data)
+        self._persisted_options = dict(self._get_reconfigure_subentry().data)
+        self.options = self._persisted_options.copy()
         return await self.async_step_init(user_input)
+
+    def _validate_stt_submission(
+        self,
+        coordinator: MistralCoordinator,
+        user_input: dict[str, Any],
+        data: dict[str, Any],
+        default_language: str,
+    ) -> tuple[dict[str, str], dict[str, str], bool]:
+        """Validate submitted STT model, transport, language, override and vocab."""
+        errors: dict[str, str] = {}
+        description_placeholders: dict[str, str] = {}
+        expand_advanced = False
+
+        def add_advanced_error(error_key: str) -> None:
+            nonlocal expand_advanced
+            expand_advanced = True
+            if SECTION_ADVANCED in errors:
+                errors.setdefault("base", error_key)
+            else:
+                errors[SECTION_ADVANCED] = error_key
+
+        data.setdefault(
+            CONF_MODEL, REALTIME_STT_MODEL if self._is_new else DEFAULT_STT_MODEL
+        )
+        data.setdefault(CONF_TRANSCRIPTION_MODE, "auto")
+        data.setdefault(
+            CONF_TRANSCRIPTION_LANGUAGE,
+            self._persisted_options.get(CONF_TRANSCRIPTION_LANGUAGE, default_language),
+        )
+        data[CONF_ASSIST_VOCABULARY] = bool(data.get(CONF_ASSIST_VOCABULARY, False))
+
+        model, known = coordinator.get_model_info(data[CONF_MODEL])
+        transport: str | None = None
+        try:
+            transport = resolve_transcription_transport(
+                model, known, data[CONF_TRANSCRIPTION_MODE]
+            )
+        except ValueError:
+            errors[CONF_MODEL] = "model_no_transcription"
+            if data[CONF_TRANSCRIPTION_MODE] != "auto":
+                expand_advanced = True
+
+        if transport is not None:
+            scope = LanguageScope(
+                data[CONF_MODEL],
+                coordinator.region,
+                "stt_realtime" if transport == "realtime" else "stt_batch",
+            )
+            base_resolved = resolve_model_languages(
+                model, known, scope, additional_languages_override=()
+            )
+            try:
+                _apply_additional_languages(
+                    user_input,
+                    data,
+                    self._persisted_options,
+                    scope,
+                    allows_override=base_resolved.allows_override,
+                )
+            except AdditionalLanguagesValidationError as err:
+                add_advanced_error(err.error_key)
+                description_placeholders.update(err.placeholders)
+
+            resolved = resolve_model_languages(model, known, scope, subentry_data=data)
+            allow_legacy = (
+                not self._is_new
+                and self._persisted_options.get(CONF_TRANSCRIPTION_LANGUAGE, "legacy")
+                == "legacy"
+            )
+            if lang_error := _validate_stt_language_choice(
+                data, transport, resolved, allow_legacy=allow_legacy
+            ):
+                add_advanced_error(lang_error)
+
+        try:
+            normalized_vocabulary = validate_custom_vocabulary(
+                data.get(CONF_CUSTOM_VOCABULARY, "")
+            )
+        except VocabularyValidationError as err:
+            add_advanced_error(err.error_key)
+            description_placeholders.update(err.placeholders)
+        else:
+            data[CONF_CUSTOM_VOCABULARY] = normalized_vocabulary
+
+        return errors, description_placeholders, expand_advanced
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
@@ -807,61 +1026,30 @@ class STTSubentryFlowHandler(ConfigSubentryFlow):
         if entry.state is not ConfigEntryState.LOADED:
             return self.async_abort(reason="entry_not_loaded")
 
+        coordinator = cast(MistralConfigEntry, entry).runtime_data
         suggested = self.options
         errors: dict[str, str] = {}
         description_placeholders: dict[str, str] = {}
         expand_advanced = False
-        language_options = list(TRANSCRIPTION_LANGUAGES)
         default_language = "pipeline" if self._is_new else "legacy"
-        if (
-            not self._is_new
-            and self.options.get(CONF_TRANSCRIPTION_LANGUAGE, "legacy") == "legacy"
-        ):
-            language_options.append("legacy")
+
         if user_input is not None:
             flat_input = _merge_section_input(
                 user_input,
-                self.options,
+                self._persisted_options if not self._is_new else self.options,
                 _STT_ADVANCED_FIELDS,
-                optional_advanced_defaults={CONF_CUSTOM_VOCABULARY: ""},
+                optional_advanced_defaults={
+                    CONF_ADDITIONAL_LANGUAGES: "",
+                    CONF_CUSTOM_VOCABULARY: "",
+                },
             )
             data = flat_input.copy()
             name = data.pop(CONF_NAME)
-            data.setdefault(
-                CONF_MODEL, REALTIME_STT_MODEL if self._is_new else DEFAULT_STT_MODEL
-            )
-            data.setdefault(CONF_TRANSCRIPTION_MODE, "auto")
-            data.setdefault(
-                CONF_TRANSCRIPTION_LANGUAGE,
-                self.options.get(CONF_TRANSCRIPTION_LANGUAGE, default_language),
-            )
-            data[CONF_ASSIST_VOCABULARY] = bool(data.get(CONF_ASSIST_VOCABULARY, False))
-            model, known = cast(MistralConfigEntry, entry).runtime_data.get_model_info(
-                data[CONF_MODEL]
-            )
-            try:
-                resolve_transcription_transport(
-                    model, known, data[CONF_TRANSCRIPTION_MODE]
+            errors, description_placeholders, expand_advanced = (
+                self._validate_stt_submission(
+                    coordinator, user_input, data, default_language
                 )
-            except ValueError:
-                errors[CONF_MODEL] = "model_no_transcription"
-                if data[CONF_TRANSCRIPTION_MODE] != "auto":
-                    expand_advanced = True
-            if data[CONF_TRANSCRIPTION_LANGUAGE] not in language_options:
-                errors[SECTION_ADVANCED] = "invalid_transcription_language"
-                expand_advanced = True
-            try:
-                normalized_vocabulary = validate_custom_vocabulary(
-                    data.get(CONF_CUSTOM_VOCABULARY, "")
-                )
-            except VocabularyValidationError as err:
-                if SECTION_ADVANCED in errors:
-                    errors["base"] = errors[SECTION_ADVANCED]
-                errors[SECTION_ADVANCED] = err.error_key
-                description_placeholders.update(err.placeholders)
-                expand_advanced = True
-            else:
-                data[CONF_CUSTOM_VOCABULARY] = normalized_vocabulary
+            )
             if errors:
                 suggested = self.options | flat_input
                 self.options = suggested
@@ -881,40 +1069,93 @@ class STTSubentryFlowHandler(ConfigSubentryFlow):
             if self._is_new
             else suggested.get(CONF_NAME, self._get_reconfigure_subentry().title)
         )
-        model_options = _model_options("stt", configured_model)
-        advanced_schema = vol.Schema(
-            {
-                vol.Required(
-                    CONF_TRANSCRIPTION_MODE,
-                    default=suggested.get(CONF_TRANSCRIPTION_MODE, "auto"),
-                ): SelectSelector(
-                    SelectSelectorConfig(
-                        options=["auto", "batch", "realtime"],
-                        translation_key=CONF_TRANSCRIPTION_MODE,
-                        mode=SelectSelectorMode.DROPDOWN,
-                    )
-                ),
-                vol.Required(
-                    CONF_TRANSCRIPTION_LANGUAGE,
-                    default=suggested.get(
-                        CONF_TRANSCRIPTION_LANGUAGE, default_language
-                    ),
-                ): SelectSelector(
-                    SelectSelectorConfig(
-                        options=language_options,
-                        translation_key=CONF_TRANSCRIPTION_LANGUAGE,
-                        mode=SelectSelectorMode.DROPDOWN,
-                    )
-                ),
-                vol.Optional(CONF_CUSTOM_VOCABULARY): TextSelector(
-                    TextSelectorConfig(multiline=True)
-                ),
-                vol.Required(
-                    CONF_ASSIST_VOCABULARY,
-                    default=bool(suggested.get(CONF_ASSIST_VOCABULARY, False)),
-                ): bool,
-            }
+        model_info, model_known = coordinator.get_model_info(configured_model)
+        try:
+            form_transport = resolve_transcription_transport(
+                model_info,
+                model_known,
+                suggested.get(CONF_TRANSCRIPTION_MODE, "auto"),
+            )
+        except ValueError:
+            form_transport = "batch"
+        form_operation: LanguageOperation = (
+            "stt_realtime" if form_transport == "realtime" else "stt_batch"
         )
+        form_scope = LanguageScope(configured_model, coordinator.region, form_operation)
+        form_base_resolved = resolve_model_languages(
+            model_info,
+            model_known,
+            form_scope,
+            additional_languages_override=(),
+        )
+        form_resolved = resolve_model_languages(
+            model_info,
+            model_known,
+            form_scope,
+            subentry_data=self._persisted_options if not self._is_new else suggested,
+        )
+        show_apply_override = not self._is_new and _has_inactive_additional_languages(
+            self._persisted_options,
+            form_scope,
+            allows_override=form_base_resolved.allows_override,
+        )
+        language_options: list[str] = ["pipeline", "auto"]
+        if (
+            not self._is_new
+            and self._persisted_options.get(CONF_TRANSCRIPTION_LANGUAGE, "legacy")
+            == "legacy"
+        ):
+            language_options.append("legacy")
+        for code in form_resolved.selectable_codes:
+            if code not in language_options:
+                language_options.append(code)
+        current_language = suggested.get(CONF_TRANSCRIPTION_LANGUAGE, default_language)
+        if (
+            isinstance(current_language, str)
+            and current_language
+            and current_language not in language_options
+        ):
+            language_options.append(current_language)
+
+        model_options = _model_options("stt", configured_model)
+        advanced_fields: VolDictType = {
+            vol.Required(
+                CONF_TRANSCRIPTION_MODE,
+                default=suggested.get(CONF_TRANSCRIPTION_MODE, "auto"),
+            ): SelectSelector(
+                SelectSelectorConfig(
+                    options=["auto", "batch", "realtime"],
+                    translation_key=CONF_TRANSCRIPTION_MODE,
+                    mode=SelectSelectorMode.DROPDOWN,
+                )
+            ),
+            vol.Required(
+                CONF_TRANSCRIPTION_LANGUAGE,
+                default=current_language,
+            ): SelectSelector(
+                SelectSelectorConfig(
+                    options=language_options,
+                    custom_value=True,
+                    translation_key=CONF_TRANSCRIPTION_LANGUAGE,
+                    mode=SelectSelectorMode.DROPDOWN,
+                )
+            ),
+            vol.Optional(CONF_ADDITIONAL_LANGUAGES): TextSelector(),
+        }
+        if show_apply_override:
+            advanced_fields[
+                vol.Optional(CONF_APPLY_ADDITIONAL_LANGUAGES, default=False)
+            ] = bool
+        advanced_fields[vol.Optional(CONF_CUSTOM_VOCABULARY)] = TextSelector(
+            TextSelectorConfig(multiline=True)
+        )
+        advanced_fields[
+            vol.Required(
+                CONF_ASSIST_VOCABULARY,
+                default=bool(suggested.get(CONF_ASSIST_VOCABULARY, False)),
+            )
+        ] = bool
+        advanced_schema = vol.Schema(advanced_fields)
         schema = vol.Schema(
             {
                 vol.Required(CONF_NAME, default=subentry_name): cv.string,
@@ -949,6 +1190,7 @@ class TTSSubentryFlowHandler(ConfigSubentryFlow):
     """Handle Mistral text-to-speech subentries."""
 
     options: dict[str, Any]
+    _persisted_options: dict[str, Any]
     voices: list[MistralVoice] | None
 
     @property
@@ -961,6 +1203,7 @@ class TTSSubentryFlowHandler(ConfigSubentryFlow):
     ) -> SubentryFlowResult:
         """Create a text-to-speech entity."""
         self.options = DEFAULT_TTS_OPTIONS.copy()
+        self._persisted_options = {}
         self.voices = None
         return await self.async_step_init(user_input)
 
@@ -968,7 +1211,8 @@ class TTSSubentryFlowHandler(ConfigSubentryFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> SubentryFlowResult:
         """Reconfigure a text-to-speech entity."""
-        self.options = dict(self._get_reconfigure_subentry().data)
+        self._persisted_options = dict(self._get_reconfigure_subentry().data)
+        self.options = self._persisted_options.copy()
         self.voices = None
         return await self.async_step_init(user_input)
 
@@ -996,37 +1240,64 @@ class TTSSubentryFlowHandler(ConfigSubentryFlow):
         return self.voices
 
     def _validate_tts_input(
-        self, entry: MistralConfigEntry, flat_input: dict[str, Any]
-    ) -> tuple[dict[str, str], bool]:
-        """Validate TTS model, mode, normalization and loudness errors."""
+        self,
+        entry: MistralConfigEntry,
+        user_input: dict[str, Any],
+        flat_input: dict[str, Any],
+    ) -> tuple[dict[str, str], dict[str, str], bool]:
+        """Validate TTS model, mode, language additions, normalization and loudness."""
         errors: dict[str, str] = {}
+        description_placeholders: dict[str, str] = {}
         expand_advanced = False
-        selected, known = entry.runtime_data.get_model_info(flat_input[CONF_MODEL])
+
+        def add_advanced_error(error_key: str) -> None:
+            nonlocal expand_advanced
+            expand_advanced = True
+            if SECTION_ADVANCED in errors:
+                errors.setdefault("base", error_key)
+            else:
+                errors[SECTION_ADVANCED] = error_key
+
+        coordinator = entry.runtime_data
+        selected, known = coordinator.get_model_info(flat_input[CONF_MODEL])
         mode = flat_input[CONF_SYNTHESIS_MODE]
         if error := speech_model_error(selected, known, mode):
             if error == "tts_option_invalid":
-                errors[SECTION_ADVANCED] = error
-                expand_advanced = True
+                add_advanced_error(error)
             else:
                 errors[CONF_MODEL] = error
                 if error == "model_no_synthesis_mode":
                     expand_advanced = True
+        else:
+            scope = LanguageScope(
+                flat_input[CONF_MODEL],
+                coordinator.region,
+                "tts_realtime" if mode == "realtime" else "tts_standard",
+            )
+            base_resolved = resolve_model_languages(
+                selected, known, scope, additional_languages_override=()
+            )
+            try:
+                _apply_additional_languages(
+                    user_input,
+                    flat_input,
+                    self._persisted_options,
+                    scope,
+                    allows_override=base_resolved.allows_override,
+                )
+            except AdditionalLanguagesValidationError as err:
+                add_advanced_error(err.error_key)
+                description_placeholders.update(err.placeholders)
+
         if mode == "realtime" and flat_input.get(CONF_NORMALIZE_AUDIO, False):
-            if SECTION_ADVANCED in errors:
-                errors["base"] = errors[SECTION_ADVANCED]
-            errors[SECTION_ADVANCED] = "tts_realtime_normalization"
-            expand_advanced = True
+            add_advanced_error("tts_realtime_normalization")
         try:
             flat_input[CONF_TARGET_LOUDNESS] = validate_target_loudness(
                 flat_input[CONF_TARGET_LOUDNESS]
             )
         except KeyError, ValueError:
-            if SECTION_ADVANCED in errors:
-                errors["base"] = "target_loudness_invalid"
-            else:
-                errors[SECTION_ADVANCED] = "target_loudness_invalid"
-            expand_advanced = True
-        return errors, expand_advanced
+            add_advanced_error("target_loudness_invalid")
+        return errors, description_placeholders, expand_advanced
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
@@ -1038,16 +1309,22 @@ class TTSSubentryFlowHandler(ConfigSubentryFlow):
 
         config_entry = cast(MistralConfigEntry, entry)
         errors: dict[str, str] = {}
+        description_placeholders: dict[str, str] = {}
         expand_advanced = False
         suggested = self.options
         if user_input is not None:
             flat_input = _merge_section_input(
-                user_input, self.options, _TTS_ADVANCED_FIELDS
+                user_input,
+                self._persisted_options if not self._is_new else self.options,
+                _TTS_ADVANCED_FIELDS,
+                optional_advanced_defaults={CONF_ADDITIONAL_LANGUAGES: ""},
             )
             flat_input.setdefault(CONF_SYNTHESIS_MODE, "standard")
             flat_input.setdefault(CONF_NORMALIZE_AUDIO, self._is_new)
             flat_input.setdefault(CONF_TARGET_LOUDNESS, DEFAULT_TARGET_LOUDNESS)
-            errors, expand_advanced = self._validate_tts_input(config_entry, flat_input)
+            errors, description_placeholders, expand_advanced = (
+                self._validate_tts_input(config_entry, user_input, flat_input)
+            )
             if not errors:
                 data = flat_input.copy()
                 name = data.pop(CONF_NAME)
@@ -1093,37 +1370,63 @@ class TTSSubentryFlowHandler(ConfigSubentryFlow):
             )
 
         model_options = _model_options("tts", configured_model)
-        advanced_schema = vol.Schema(
-            {
-                vol.Required(
-                    CONF_SYNTHESIS_MODE,
-                    default=suggested.get(CONF_SYNTHESIS_MODE, "standard"),
-                ): SelectSelector(
-                    SelectSelectorConfig(
-                        options=["standard", "realtime"],
-                        translation_key="synthesis_mode",
-                        mode=SelectSelectorMode.DROPDOWN,
-                    )
-                ),
-                vol.Required(
-                    CONF_NORMALIZE_AUDIO,
-                    default=suggested.get(CONF_NORMALIZE_AUDIO, self._is_new),
-                ): bool,
-                vol.Required(
-                    CONF_TARGET_LOUDNESS,
-                    default=suggested.get(
-                        CONF_TARGET_LOUDNESS, DEFAULT_TARGET_LOUDNESS
-                    ),
-                ): NumberSelector(
-                    NumberSelectorConfig(
-                        min=MIN_TARGET_LOUDNESS,
-                        max=MAX_TARGET_LOUDNESS,
-                        step=1,
-                        mode=NumberSelectorMode.SLIDER,
-                    )
-                ),
-            }
+        tts_model_info, tts_model_known = config_entry.runtime_data.get_model_info(
+            configured_model
         )
+        tts_mode = suggested.get(CONF_SYNTHESIS_MODE, "standard")
+        tts_scope = LanguageScope(
+            configured_model,
+            config_entry.runtime_data.region,
+            "tts_realtime" if tts_mode == "realtime" else "tts_standard",
+        )
+        tts_base_resolved = resolve_model_languages(
+            tts_model_info,
+            tts_model_known,
+            tts_scope,
+            additional_languages_override=(),
+        )
+        show_apply_override = not self._is_new and _has_inactive_additional_languages(
+            self._persisted_options,
+            tts_scope,
+            allows_override=tts_base_resolved.allows_override,
+        )
+        advanced_fields: VolDictType = {
+            vol.Required(
+                CONF_SYNTHESIS_MODE,
+                default=tts_mode,
+            ): SelectSelector(
+                SelectSelectorConfig(
+                    options=["standard", "realtime"],
+                    translation_key="synthesis_mode",
+                    mode=SelectSelectorMode.DROPDOWN,
+                )
+            ),
+            vol.Optional(CONF_ADDITIONAL_LANGUAGES): TextSelector(),
+        }
+        if show_apply_override:
+            advanced_fields[
+                vol.Optional(CONF_APPLY_ADDITIONAL_LANGUAGES, default=False)
+            ] = bool
+        advanced_fields[
+            vol.Required(
+                CONF_NORMALIZE_AUDIO,
+                default=suggested.get(CONF_NORMALIZE_AUDIO, self._is_new),
+            )
+        ] = bool
+        advanced_fields[
+            vol.Required(
+                CONF_TARGET_LOUDNESS,
+                default=suggested.get(CONF_TARGET_LOUDNESS, DEFAULT_TARGET_LOUDNESS),
+            )
+        ] = NumberSelector(
+            NumberSelectorConfig(
+                min=MIN_TARGET_LOUDNESS,
+                max=MAX_TARGET_LOUDNESS,
+                step=1,
+                mode=NumberSelectorMode.SLIDER,
+            )
+        )
+        advanced_schema = vol.Schema(advanced_fields)
         schema = vol.Schema(
             {
                 vol.Required(CONF_NAME, default=subentry_name): cv.string,
@@ -1157,5 +1460,6 @@ class TTSSubentryFlowHandler(ConfigSubentryFlow):
                 schema, _nested_suggested(suggested, _TTS_ADVANCED_FIELDS)
             ),
             errors=errors or None,
+            description_placeholders=description_placeholders or None,
             last_step=True,
         )

@@ -19,7 +19,7 @@ release requirements. User configuration is covered in [README.md](README.md).
 ### Lifecycle and compatibility
 
 Home Assistant 2026.7.4 is the supported minimum. The runtime pins Mistral SDK
-3.11.0. CI tests the current primary Home Assistant baseline (`requirements_test.txt`,
+3.12.0. CI tests the current primary Home Assistant baseline (`requirements_test.txt`,
 currently HA 2026.12.3 with Core's HTTPX2 2.14.0 pin) alongside older compatibility
 baselines. Older HA versions install HTTPX2 through the SDK's dependency. CI
 tests those baselines with HTTPX2 2.16.0, which resolved in clean installations.
@@ -57,6 +57,31 @@ explicit values, subentry IDs and non-STT subentries. All four entity config
 forms group less common controls inside a collapsed `advanced` section while
 persisting flat subentry data, preserving omitted sections and expanding
 `advanced` automatically on nested validation errors.
+Configuration migration 1.11 materializes `additional_languages: ""` on
+existing STT and TTS subentries only without altering saved models, voices,
+languages, normalization, vocabulary or subentry IDs.
+
+### Token usage tracking
+
+- Every Conversation, AI Task, STT and TTS entity exposes four attributes
+  (`last_input_tokens`, `last_output_tokens`, `total_input_tokens`,
+  `total_output_tokens`) via `MistralBaseEntity.extra_state_attributes` without
+  adding sensor entities.
+- Accounting reads only explicitly reported non-negative integers (checking
+  Pydantic `model_fields_set` and sanitizing raw SSE JSON before coercion) so
+  omitted SDK defaults (`0`) remain `None` while explicit zeros are preserved.
+- Each request uses a local accumulator so concurrent invocations stay isolated,
+  tool rounds sum once per request, repeated stream snapshots replace rather
+  than sum per direction, confirmed counts survive later tool or image-download
+  failures, pre-call validation errors and HA TTS cache hits leave counters
+  unchanged, and speech audio-sample counts (`SpeechStreamDone.usage`) are
+  discarded.
+- Cumulative totals persist per account in Home Assistant storage
+  (`mistral_conversation.<entry_id>.usage`, storing only identifiers and
+  counters), restore before initial entity state publication, coalesce writes,
+  flush on unload and shutdown (`EVENT_HOMEASSISTANT_FINAL_WRITE`), protect
+  newer storage schema versions from destructive overwrites, and remove records
+  when subentries or the account entry are deleted.
 
 ### Models, conversation and tools
 
@@ -151,10 +176,24 @@ omit the parameter.
 
 New STT entities follow the Assist pipeline language in both modes. Each entity
 can instead use automatic language detection or a fixed supported language.
-Assist metadata accepts both base language codes and their listed regional
-tags. Invalid saved language settings fail before reading audio. Realtime sends the
-language through the SDK session update and requires acknowledgement of a pinned
-language before uploading audio; missing or mismatched values close the request.
+Assist language resolution follows a strict precedence order (STT discovery
+metadata, then documented model tables, then conservative fallback optionally
+extended by Advanced additions scoped to `(model, region, operation)`).
+Explicit empty discovery lists (`languages: []`) disable language pinning while
+keeping automatic mode available; malformed model cards retain previously
+discovered metadata. Compatible regional tags are expanded offline from a
+pinned Unicode CLDR 49.0.0 index (`scripts/generate_cldr_locales.py`, carrying
+the Unicode License V3 notice inside the packaged integration), preserving
+script/region restrictions, `zh`/`yue` separation and explicit Assist-to-provider
+parameter mapping. Language support is revalidated immediately before provider
+submission; invalid saved settings fail before reading audio. Realtime sends
+the resolved language through the SDK session update and requires
+acknowledgement of a pinned language before uploading audio; missing or
+mismatched values close the request. TTS resolves documented/fallback/scoped
+languages dynamically, keeps the configured voice first in `async_get_supported_voices`
+and preserves the saved voice across regional locales. Diagnostics redact
+`additional_languages` and `additional_languages_scope` while exposing public
+`audio_transcription_languages` metadata.
 
 STT model discovery parses `BaseModelCard.audio_transcription_capabilities`
 using Pydantic `model_fields_set` so an omitted or null `context_bias` stays
@@ -312,12 +351,69 @@ the real SDK with mocked HTTP and local TLS transports.
 Normal tests and CI never call the live Mistral API.
 
 The primary test baseline is currently HA 2026.12.3 with `pytest-homeassistant==2026.12.3`.
-Test environments pin mypy 2.4.1, Ruff 0.17.6 and Mutagen 1.48.1.
+Test environments pin mypy 2.5.0, Ruff 0.17.8 and Mutagen 1.48.1.
 The test environment pins PyTurboJPEG 2.6.1. A real JPEG encode/decode test uses
 checksum-verified libjpeg-turbo 3.2.1. Setup and commands are in
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Recorded validation
+
+### Version 1.8.0 validation
+
+Automated validation completed on 2026-12-31 under Python 3.14.7 with Mistral
+SDK 3.12.0. Ruff formatting and lint, strict mypy on the primary baseline,
+dependency checks, English/French translation parity, offline Unicode CLDR
+49.0.0 generator verification (`scripts/generate_cldr_locales.py --check`),
+offline HACS validation and release zip packaging passed.
+
+| Home Assistant | Tests passed / skipped | Total coverage | Branch coverage |
+| --- | --- | --- | --- |
+| 2026.12.3 | 1,047 / 0 | 95.00% | 91.49% |
+| 2026.10.4 | 1,003 / 44 | 93.34% | 89.81% |
+| 2026.7.4 | 1,003 / 44 | 93.39% | 89.81% |
+
+Older HA baselines skip the 44 AI Task evaluation tests because that API
+requires HA 2026.11. Automated suites cover three-state STT language discovery
+(published list, explicit empty `languages: []`, omitted/null and malformed
+payload retention/invalidation), offline CLDR 49.0.0 regional expansion and
+Assist-to-provider parameter mapping (`en-GB`, `pl-PL`, `fr-CA`, `pt-BR`,
+`zh`/`yue`, `no`/`nb`, `tl`/`fil`, script/region restrictions), scoped
+**Additional language codes** overrides and migration 1.11, self-clearing STT
+language conflict repairs, TTS configured-voice ordering, Standard/Realtime
+TTS cancellation and unload teardown, per-entity token usage tracking and raw
+integer validation across Conversation, AI Task, STT and TTS, concurrent
+request isolation, per-account storage persistence/shutdown flush/pruning and
+diagnostics redaction.
+
+Live verification covered:
+
+- **Home Assistant 2026.12.4 (Global, backed up with SHA-256 rollback)**:
+  exercised 9 temporary subentries and 6 non-default Assist pipelines after
+  `ha core check` and a full Core restart. Migration `1.9 -> 1.11` preserved
+  all existing entities and Assist pipelines. Live `/v1/models` exposed 59
+  STT languages on Voxtral 3.1 (`445` Assist STT tags including `en-GB`,
+  `pl-PL`, `yue-HK`, `nb-NO`, `fil-PH`), `380` Assist TTS tags and explicit
+  `languages: []` on `voxtral-mini-transcribe-realtime-2602` (rejecting
+  language pinning while allowing automatic mode).
+- **Live entities and persistence**: verified Standard (normalized) and
+  Realtime (unnormalized) TTS on `en-GB` and `pl-PL` (configured voice sorted
+  first, HA cache hit, sample counts excluded from token attributes); Batch
+  and Realtime STT including cancellation/follow-up and Realtime partial
+  input accumulation (`prompt_tokens` without `audio_tokens`); Conversation
+  ordinary turns, local-intent bypass, read-only `GetDateTime` tool round
+  trip and Global standard web search; AI Task structured data, HA 2026.12
+  evaluation, text-only and reference image generation; sibling isolation;
+  config-entry reload, full Core restart persistence with pending shutdown
+  flush, subentry-deletion storage pruning and diagnostics redaction. The
+  instance was restored to its byte-identical 1.6.0 state and `1.9` config
+  entry afterwards with zero integration errors, warnings or blocking calls.
+
+The live Home Assistant 2026.12.4 run exercised the pre-hardening candidate
+before the final malformed-discovery, Standard/Realtime TTS cancellation and
+unload, and bounded CLDR tag-caching refinements, which were verified across
+all three HA test baselines and independent code reviews. Synthetic audio was
+used for STT; physical microphones, speakers and Assist satellites, and
+custom fine-tuned models without discovery metadata, were not tested live.
 
 ### Version 1.7.0 validation
 

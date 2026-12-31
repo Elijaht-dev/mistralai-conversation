@@ -10,6 +10,8 @@ from homeassistant.const import CONF_API_KEY, CONF_PROMPT
 from homeassistant.core import HomeAssistant
 
 from custom_components.mistral_conversation.const import (
+    CONF_ADDITIONAL_LANGUAGES,
+    CONF_ADDITIONAL_LANGUAGES_SCOPE,
     CONF_ASSIST_VOCABULARY,
     CONF_CUSTOM_VOCABULARY,
     CONF_VOICE_ID,
@@ -73,15 +75,18 @@ async def test_entry_diagnostics_are_complete_and_redacted(
     assert "Private-Street-42" not in serialized
     assert mock_config_entry.entry_id in serialized
     assert diagnostics["client"].startswith("mistralai==")
-    assert diagnostics["entry_version"] == "1.10"
+    assert diagnostics["entry_version"] == "1.11"
     assert diagnostics["data"]["region"] == "global"
     assert diagnostics["coordinator"]["last_update_success"]
     assert diagnostics["coordinator"]["models"][0]["function_calling"]
     assert "audio_transcription_modes" in diagnostics["coordinator"]["models"][0]
     assert "audio_transcription_context_bias" in diagnostics["coordinator"]["models"][0]
+    assert "audio_transcription_languages" in diagnostics["coordinator"]["models"][0]
     assert diagnostics["entities"]
     assert CONF_VOICE_ID in TO_REDACT
     assert CONF_CUSTOM_VOCABULARY in TO_REDACT
+    assert CONF_ADDITIONAL_LANGUAGES in TO_REDACT
+    assert CONF_ADDITIONAL_LANGUAGES_SCOPE in TO_REDACT
 
     stt_diag = diagnostics["subentries"][stt_subentry.subentry_id]["data"]
     assert stt_diag[CONF_CUSTOM_VOCABULARY] != stt_subentry.data[CONF_CUSTOM_VOCABULARY]

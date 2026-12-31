@@ -14,6 +14,7 @@ from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.typing import ConfigType
 
 from .const import (
+    CONF_ADDITIONAL_LANGUAGES,
     CONF_ASSIST_VOCABULARY,
     CONF_CUSTOM_VOCABULARY,
     CONF_IMAGE_MODEL,
@@ -47,7 +48,10 @@ from .const import (
     WEB_SEARCH_OFF,
 )
 from .coordinator import MistralConfigEntry, MistralCoordinator
+from .languages import LanguageScope, resolve_model_languages
 from .model_catalog import resolve_transcription_transport, resolve_vocabulary_support
+from .transcription import is_stt_language_compatible
+from .usage import async_remove_account_usage_storage
 from .vocabulary import has_vocabulary_enabled
 
 PLATFORMS = (Platform.AI_TASK, Platform.CONVERSATION, Platform.STT, Platform.TTS)
@@ -110,11 +114,14 @@ async def async_unload_entry(hass: HomeAssistant, entry: MistralConfigEntry) -> 
             ir.async_delete_issue(
                 hass, DOMAIN, f"stt_vocabulary_paused_{subentry.subentry_id}"
             )
+            ir.async_delete_issue(
+                hass, DOMAIN, f"stt_language_incompatible_{subentry.subentry_id}"
+            )
     return True
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: MistralConfigEntry) -> None:
-    """Remove issues owned by a deleted config entry."""
+    """Remove issues and usage storage owned by a deleted config entry."""
     for subentry in entry.subentries.values():
         for field in _model_fields(subentry):
             ir.async_delete_issue(
@@ -124,16 +131,26 @@ async def async_remove_entry(hass: HomeAssistant, entry: MistralConfigEntry) -> 
             ir.async_delete_issue(
                 hass, DOMAIN, f"stt_vocabulary_paused_{subentry.subentry_id}"
             )
+            ir.async_delete_issue(
+                hass, DOMAIN, f"stt_language_incompatible_{subentry.subentry_id}"
+            )
+    coordinator = getattr(entry, "runtime_data", None)
+    tracker = coordinator.usage if isinstance(coordinator, MistralCoordinator) else None
+    await async_remove_account_usage_storage(hass, entry.entry_id, tracker=tracker)
 
 
 async def _async_update_entry(
     previous_ids: frozenset[str], hass: HomeAssistant, entry: MistralConfigEntry
 ) -> None:
-    """Clear obsolete repairs before reloading a changed configuration."""
-    for removed_id in previous_ids.difference(entry.subentries):
+    """Clear obsolete repairs and usage counters before reloading."""
+    removed_ids = previous_ids.difference(entry.subentries)
+    for removed_id in removed_ids:
         for field in (CONF_MODEL, CONF_IMAGE_MODEL):
             ir.async_delete_issue(hass, DOMAIN, f"{field}_deprecated_{removed_id}")
         ir.async_delete_issue(hass, DOMAIN, f"stt_vocabulary_paused_{removed_id}")
+        ir.async_delete_issue(hass, DOMAIN, f"stt_language_incompatible_{removed_id}")
+    if removed_ids:
+        await entry.runtime_data.usage.async_remove_subentries(removed_ids)
     await hass.config_entries.async_reload(entry.entry_id)
 
 
@@ -141,12 +158,67 @@ async def _async_update_entry(
 def _async_update_deprecation_issues(
     hass: HomeAssistant, entry: MistralConfigEntry
 ) -> None:
-    """Create or clear repair and vocabulary warning issues for configured models."""
+    """Create or clear repair and STT warning issues for configured models."""
     for subentry in entry.subentries.values():
         for field in _model_fields(subentry):
             _async_update_model_issue(hass, entry, subentry, field)
         if subentry.subentry_type == SUBENTRY_TYPE_STT:
             _async_update_stt_vocabulary_issue(hass, entry, subentry)
+            _async_update_stt_language_issue(hass, entry, subentry)
+
+
+@callback
+def _async_update_stt_language_issue(
+    hass: HomeAssistant, entry: MistralConfigEntry, subentry: ConfigSubentry
+) -> None:
+    """Warn when a saved STT language selection conflicts with model metadata."""
+    issue_id = f"stt_language_incompatible_{subentry.subentry_id}"
+    configured = subentry.data.get(CONF_MODEL, DEFAULT_STT_MODEL)
+    if not isinstance(configured, str) or not configured:
+        ir.async_delete_issue(hass, DOMAIN, issue_id)
+        return
+
+    coordinator = entry.runtime_data
+    model, known = coordinator.get_model_info(configured)
+    try:
+        transport = resolve_transcription_transport(
+            model, known, subentry.data.get(CONF_TRANSCRIPTION_MODE, "auto")
+        )
+    except ValueError:
+        ir.async_delete_issue(hass, DOMAIN, issue_id)
+        return
+
+    resolved = resolve_model_languages(
+        model,
+        known,
+        LanguageScope(
+            configured,
+            coordinator.region,
+            "stt_realtime" if transport == "realtime" else "stt_batch",
+        ),
+        subentry_data=subentry.data,
+    )
+    if is_stt_language_compatible(
+        subentry.data.get(CONF_TRANSCRIPTION_LANGUAGE, "legacy"),
+        transport,
+        resolved,
+    ):
+        ir.async_delete_issue(hass, DOMAIN, issue_id)
+        return
+
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        issue_id,
+        is_fixable=False,
+        is_persistent=False,
+        severity=ir.IssueSeverity.WARNING,
+        translation_key="stt_language_incompatible",
+        translation_placeholders={
+            "model": configured,
+            "subentry_name": subentry.title,
+        },
+    )
 
 
 @callback
@@ -375,12 +447,25 @@ async def async_migrate_entry(
         (8, _migrate_region),
         (9, _migrate_web_search),
         (10, _migrate_stt_vocabulary),
+        (11, _migrate_additional_languages),
     ):
         if entry.minor_version < minor_version:
             migrate(hass, entry)
             hass.config_entries.async_update_entry(entry, minor_version=minor_version)
 
     return True
+
+
+def _migrate_additional_languages(
+    hass: HomeAssistant, entry: MistralConfigEntry
+) -> None:
+    """Keep Advanced language additions empty on existing speech entities."""
+    for subentry in entry.subentries.values():
+        if subentry.subentry_type not in (SUBENTRY_TYPE_STT, SUBENTRY_TYPE_TTS):
+            continue
+        data = dict(subentry.data)
+        data.setdefault(CONF_ADDITIONAL_LANGUAGES, "")
+        hass.config_entries.async_update_subentry(entry, subentry, data=data)
 
 
 def _migrate_stt_vocabulary(hass: HomeAssistant, entry: MistralConfigEntry) -> None:

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncGenerator, AsyncIterable, Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import Final, Literal, Protocol, cast
 
+import httpx2
 from homeassistant.components import conversation
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import llm
@@ -41,6 +44,8 @@ from mistralai.client.models import (
     WebSearchTool,
 )
 from mistralai.client.types.basemodel import Unset
+from mistralai.client.utils.eventstreaming import EventStreamAsync, stream_events_async
+from mistralai.client.utils.unmarshal_json_response import unmarshal_json_response
 
 from .const import (
     DOMAIN,
@@ -49,6 +54,12 @@ from .const import (
     ReasoningEffort,
 )
 from .tool_calls import CompletedToolCall, ToolCallAccumulator, ToolCallDecodeError
+from .usage import (
+    UsageSnapshot,
+    extract_chat_usage,
+    merge_stream_usage,
+    sanitize_raw_usage_mapping,
+)
 
 type EnabledWebSearchMode = Literal["standard", "premium"]
 
@@ -73,6 +84,7 @@ class _StreamState(Protocol):
     """Minimal stream-output tracker shared with entity.py."""
 
     has_output: bool
+    usage: UsageSnapshot | None
 
 
 class _NativeReasoning(Protocol):
@@ -487,6 +499,36 @@ def _complete_function_calls(
     ]
 
 
+def _decode_conversation_event(
+    response: httpx2.Response, raw: str
+) -> ConversationEvents:
+    """Strip malformed usage fields before Pydantic integer coercion."""
+    if '"usage"' in raw:
+        try:
+            event = json.loads(raw)
+        except ValueError:
+            event = None
+        if isinstance(event, dict):
+            data = event.get("data")
+            usage = data.get("usage") if isinstance(data, dict) else None
+            if isinstance(usage, dict) and sanitize_raw_usage_mapping(usage):
+                raw = json.dumps(event)
+    return unmarshal_json_response(ConversationEvents, response, raw)
+
+
+def _conversation_events(
+    stream: AsyncIterable[ConversationEvents],
+) -> AsyncIterable[ConversationEvents]:
+    """Wrap SDK SSE streams so raw usage counts are validated strictly."""
+    if not isinstance(stream, EventStreamAsync):
+        return stream
+    return stream_events_async(
+        stream.response,
+        partial(_decode_conversation_event, stream.response),
+        "[DONE]",
+    )
+
+
 async def transform_conversation_stream(
     chat_log: conversation.ChatLog,
     stream: AsyncIterable[ConversationEvents],
@@ -498,7 +540,7 @@ async def transform_conversation_stream(
     completed = False
     yield {"role": "assistant"}
 
-    async for event in stream:
+    async for event in _conversation_events(stream):
         if completed:
             LOGGER.debug(
                 "Mistral web search stream emitted an event after ResponseDoneEvent"
@@ -518,6 +560,9 @@ async def transform_conversation_stream(
             )
         if isinstance(data, ResponseDoneEvent):
             completed = True
+            state.usage = merge_stream_usage(
+                state.usage, extract_chat_usage(data.usage)
+            )
             stats = _usage_stats(data.usage)
             chat_log.async_trace({"stats": stats})
             LOGGER.debug("Mistral token usage: %s", stats)

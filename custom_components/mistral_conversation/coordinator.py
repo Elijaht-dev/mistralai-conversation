@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from dataclasses import replace
 from datetime import timedelta
 from typing import override
 
@@ -12,7 +14,11 @@ from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from mistralai.client import Mistral
-from mistralai.client.errors import MistralError, NoResponseError
+from mistralai.client.errors import (
+    MistralError,
+    NoResponseError,
+    ResponseValidationError,
+)
 
 from .api import (
     MistralClientResources,
@@ -22,12 +28,27 @@ from .api import (
 )
 from .audio import AudioNormalizer
 from .const import DEFAULT_REGION, DOMAIN, LOGGER, ApiErrorKind, MistralModel
-from .errors import api_error_message, classify_api_error
+from .errors import MalformedModelListError, api_error_message, classify_api_error
+from .usage import MistralUsageTracker
 
 UPDATE_INTERVAL_CONNECTED = timedelta(hours=12)
 UPDATE_INTERVAL_DISCONNECTED = timedelta(minutes=1)
 
 type MistralConfigEntry = ConfigEntry[MistralCoordinator]
+
+
+def _invalidate_positive_context_bias(
+    models: Sequence[MistralModel],
+) -> list[MistralModel]:
+    """Downgrade cached positive context_bias while keeping restrictions."""
+    return [
+        (
+            replace(model, audio_transcription_context_bias=None)
+            if model.audio_transcription_context_bias is True
+            else model
+        )
+        for model in models
+    ]
 
 
 class MistralCoordinator(DataUpdateCoordinator[list[MistralModel]]):
@@ -50,15 +71,22 @@ class MistralCoordinator(DataUpdateCoordinator[list[MistralModel]]):
         self._region: str = config_entry.data.get(CONF_REGION, DEFAULT_REGION)
         self._audio_normalizer: AudioNormalizer | None = None
         self._unsub_issue_listener: CALLBACK_TYPE | None = None
+        self._usage = MistralUsageTracker(hass, config_entry.entry_id)
 
     @property
     def client(self) -> Mistral:
         """Return the shared Mistral client."""
         return self._resources.client
 
+    @property
+    def usage(self) -> MistralUsageTracker:
+        """Return the account-scoped token usage tracker."""
+        return self._usage
+
     @override
     async def _async_setup(self) -> None:
-        """Create the SDK client before the first refresh."""
+        """Create the SDK client and restore usage totals before setup."""
+        await self._usage.async_load(self.config_entry.subentries)
         self._resources = await async_create_client(
             self.hass,
             self.config_entry.data[CONF_API_KEY],
@@ -83,6 +111,7 @@ class MistralCoordinator(DataUpdateCoordinator[list[MistralModel]]):
     async def async_close(self) -> None:
         """Close resources created by the coordinator."""
         self.detach_issue_listener()
+        await self._usage.async_close()
         if self._audio_normalizer is not None:
             await self._audio_normalizer.async_close()
         if hasattr(self, "_resources"):
@@ -129,13 +158,21 @@ class MistralCoordinator(DataUpdateCoordinator[list[MistralModel]]):
         """Fetch current model metadata from Mistral."""
         self.update_interval = UPDATE_INTERVAL_DISCONNECTED
         try:
-            models = await async_get_models(self.client)
+            models = await async_get_models(self.client, previous_models=self.data)
         except (
             MistralError,
             NoResponseError,
             httpx2.HTTPError,
             TimeoutError,
+            ValueError,
         ) as err:
+            if (
+                isinstance(
+                    err, MalformedModelListError | ResponseValidationError | ValueError
+                )
+                and self.data
+            ):
+                self.data = _invalidate_positive_context_bias(self.data)
             error_kind = classify_api_error(err)
             message = api_error_message(err)
 
@@ -171,10 +208,19 @@ class MistralCoordinator(DataUpdateCoordinator[list[MistralModel]]):
     @callback
     def get_model_info(self, model_id: str) -> tuple[MistralModel, bool]:
         """Return cached metadata and whether the model was recognized."""
-        for model in self.data or []:
-            if model.id.casefold() == model_id.casefold():
-                return model, True
-        for model in self.data or []:
-            if model.matches(model_id):
-                return model, True
+        folded = model_id.casefold()
+        models = self.data or []
+        for retained in (False, True):
+            for model in models:
+                if (
+                    model.retained_from_malformed is retained
+                    and not model.superseded_id
+                    and model.id.casefold() == folded
+                ):
+                    return model, True
+            for model in models:
+                if model.retained_from_malformed is retained and model.matches(
+                    model_id
+                ):
+                    return model, True
         return MistralModel(id=model_id), False

@@ -175,7 +175,11 @@ def mock_realtime_connect():
     async def connect(client, model, options=None):
         connection = await client.audio.realtime.connect(model=model)
         try:
-            language = options.language if options is not None else None
+            language = (
+                options.resolve_language()
+                if options is not None and options.resolve_language is not None
+                else (options.language if options is not None else None)
+            )
             raw_bias = (
                 options.resolve_context_bias()
                 if options is not None and options.resolve_context_bias is not None

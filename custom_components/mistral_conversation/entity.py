@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import mimetypes
@@ -9,7 +10,9 @@ from collections.abc import (
     AsyncGenerator,
     AsyncIterable,
     Callable,
+    Coroutine,
     Iterator,
+    Mapping,
     Sequence,
 )
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, aclosing
@@ -17,7 +20,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from hashlib import sha256
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Never, cast
+from typing import TYPE_CHECKING, Any, Never, cast, override
 
 import httpx2
 from homeassistant.components import conversation
@@ -104,6 +107,13 @@ from .errors import api_error_message, classify_api_error
 from .model_catalog import web_search_model_unsupported
 from .reasoning import invalid_temperature, reasoning_error
 from .tool_calls import ToolCallAccumulator, ToolCallDecodeError
+from .usage import (
+    RequestUsageAccumulator,
+    UsageSnapshot,
+    extract_chat_usage,
+    merge_stream_usage,
+    sanitize_raw_usage_mapping,
+)
 from .web_search import (
     ConversationWebSearchRequest,
     EnabledWebSearchMode,
@@ -208,6 +218,7 @@ class MistralStreamState:
     """Observable state collected while transforming a response stream."""
 
     has_output: bool = False
+    usage: UsageSnapshot | None = None
 
 
 def _format_tool(
@@ -331,22 +342,16 @@ def _thinking_text(chunk: ThinkChunk) -> Iterator[str]:
 
 
 def _decode_chat_event(response: httpx2.Response, raw: str) -> CompletionEvent:
-    """Keep malformed optional cache counts out of SDK integer coercion."""
-    if '"prompt_tokens_details"' in raw:
-        event = json.loads(raw)
-        data = event.get("data")
-        usage = data.get("usage") if isinstance(data, dict) else None
-        if isinstance(usage, dict):
-            details = usage.get("prompt_tokens_details")
-            if details is not None and not isinstance(details, dict):
-                del usage["prompt_tokens_details"]
-                raw = json.dumps(event)
-            elif (
-                isinstance(details, dict)
-                and "cached_tokens" in details
-                and type(details["cached_tokens"]) is not int
-            ):
-                del details["cached_tokens"]
+    """Strip malformed usage fields before Pydantic integer coercion."""
+    if '"usage"' in raw or '"prompt_tokens_details"' in raw:
+        try:
+            event = json.loads(raw)
+        except ValueError:
+            event = None
+        if isinstance(event, dict):
+            data = event.get("data")
+            usage = data.get("usage") if isinstance(data, dict) else None
+            if isinstance(usage, dict) and sanitize_raw_usage_mapping(usage):
                 raw = json.dumps(event)
     return unmarshal_json_response(CompletionEvent, response, raw)
 
@@ -435,6 +440,23 @@ def _finalize_streamed_calls(
     ]
 
 
+def _record_stream_usage(
+    chat_log: conversation.ChatLog,
+    state: MistralStreamState,
+    usage: UsageInfo,
+) -> None:
+    """Capture provider-reported usage for accounting and conversation traces."""
+    state.usage = merge_stream_usage(state.usage, extract_chat_usage(usage))
+    stats = {
+        "input_tokens": usage.prompt_tokens or 0,
+        "output_tokens": usage.completion_tokens or 0,
+    }
+    if (cached_tokens := _cached_input_tokens(usage)) is not None:
+        stats["cached_input_tokens"] = cached_tokens
+    chat_log.async_trace({"stats": stats})
+    LOGGER.debug("Mistral token usage: %s", stats)
+
+
 async def _transform_stream(  # noqa: PLR0912
     chat_log: conversation.ChatLog,
     stream: AsyncIterable[CompletionEvent],
@@ -451,14 +473,7 @@ async def _transform_stream(  # noqa: PLR0912
     async for event in _chat_events(stream):
         data = event.data
         if data.usage is not None:
-            stats = {
-                "input_tokens": data.usage.prompt_tokens or 0,
-                "output_tokens": data.usage.completion_tokens or 0,
-            }
-            if (cached_tokens := _cached_input_tokens(data.usage)) is not None:
-                stats["cached_input_tokens"] = cached_tokens
-            chat_log.async_trace({"stats": stats})
-            LOGGER.debug("Mistral token usage: %s", stats)
+            _record_stream_usage(chat_log, state, data.usage)
 
         if not data.choices:
             continue
@@ -686,6 +701,76 @@ class MistralBaseEntity(CoordinatorEntity[MistralCoordinator]):
             model_id=self.model,
             entry_type=dr.DeviceEntryType.SERVICE,
         )
+        self._added_to_hass = False
+        self._active_tasks: set[asyncio.Task[object]] = set()
+        self._unloading = False
+
+    @override
+    async def async_added_to_hass(self) -> None:
+        """Mark the entity active so token updates publish fresh state."""
+        await super().async_added_to_hass()
+        self._added_to_hass = True
+
+    @override
+    async def async_will_remove_from_hass(self) -> None:
+        """Cancel and drain active requests before storage and clients close."""
+        self._unloading = True
+        self._added_to_hass = False
+        current = asyncio.current_task()
+        while True:
+            tasks = tuple(task for task in self._active_tasks if task is not current)
+            if not tasks:
+                break
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        await super().async_will_remove_from_hass()
+
+    async def _async_track_request[T](
+        self,
+        operation: Coroutine[Any, Any, T],
+        *,
+        unloading_error_key: str = "api_connection_error",
+    ) -> T:
+        """Await a request and reject late calls once entity unload begins."""
+        if self._unloading:
+            operation.close()
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key=unloading_error_key,
+                translation_placeholders={
+                    "message": "Integration is unloading or reloading"
+                },
+            )
+        request = asyncio.create_task(operation)
+        self._active_tasks.add(request)
+        try:
+            return await request
+        finally:
+            self._active_tasks.discard(request)
+
+    @property
+    @override
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Expose provider-reported token counts alongside any inherited attributes."""
+        base = getattr(self, "_attr_extra_state_attributes", None)
+        attributes: dict[str, Any] = dict(base) if isinstance(base, Mapping) else {}
+        attributes.update(
+            self.coordinator.usage.get_attributes(self.subentry.subentry_id)
+        )
+        return attributes
+
+    def _commit_request_usage(self, accumulator: RequestUsageAccumulator) -> None:
+        """Commit one completed request's usage and publish updated entity state."""
+        if (
+            self.coordinator.usage.record_request(
+                self.subentry.subentry_id, accumulator
+            )
+            and self._added_to_hass
+            and self.hass is not None
+            and self.entity_id is not None
+        ):
+            self.async_write_ha_state()
 
     def _validate_capabilities(
         self,
@@ -1079,13 +1164,15 @@ class MistralBaseEntity(CoordinatorEntity[MistralCoordinator]):
             structure_name="home_assistant_evaluation",
             structure=schema,
         )
+        accumulator = RequestUsageAccumulator()
+        stream_state = MistralStreamState()
+        call_started = False
         try:
+            call_started = True
             async with (
                 await self._async_open_chat_stream(request) as stream,
                 aclosing(
-                    _transform_stream(
-                        chat_log, stream, MistralStreamState(), text_only=True
-                    )
+                    _transform_stream(chat_log, stream, stream_state, text_only=True)
                 ) as deltas,
             ):
                 text = "".join(
@@ -1103,6 +1190,10 @@ class MistralBaseEntity(CoordinatorEntity[MistralCoordinator]):
                 translation_domain=DOMAIN,
                 translation_key="stream_error",
             ) from None
+        finally:
+            if call_started:
+                accumulator.record_call(stream_state.usage)
+                self._commit_request_usage(accumulator)
 
         if not text.strip():
             raise HomeAssistantError(
@@ -1125,73 +1216,88 @@ class MistralBaseEntity(CoordinatorEntity[MistralCoordinator]):
             structure_name=structure_name,
             structure=structure,
         )
+        accumulator = RequestUsageAccumulator()
 
-        for _iteration in range(max_iterations):
-            stream_state = MistralStreamState()
-            try:
-                if request.conversation_request is not None:
-                    conv_stream = await self._async_open_conversation_stream(
-                        request.conversation_request
+        try:
+            for _iteration in range(max_iterations):
+                stream_state = MistralStreamState()
+                call_started = False
+                try:
+                    call_started = True
+                    if request.conversation_request is not None:
+                        conv_stream = await self._async_open_conversation_stream(
+                            request.conversation_request
+                        )
+                        async with conv_stream:
+                            new_contents = [
+                                content
+                                async for content in (
+                                    chat_log.async_add_delta_content_stream(
+                                        self.entity_id,
+                                        transform_conversation_stream(
+                                            chat_log,
+                                            conv_stream,
+                                            stream_state,
+                                            MistralNativeContent(),
+                                        ),
+                                    )
+                                )
+                            ]
+                    else:
+                        stream = await self._async_open_chat_stream(request)
+                        async with AsyncExitStack() as stack:
+                            if isinstance(stream, AbstractAsyncContextManager):
+                                stream = await stack.enter_async_context(stream)
+                            new_contents = [
+                                content
+                                async for content in (
+                                    chat_log.async_add_delta_content_stream(
+                                        self.entity_id,
+                                        _transform_stream(
+                                            chat_log, stream, stream_state
+                                        ),
+                                    )
+                                )
+                            ]
+                except (
+                    MistralError,
+                    NoResponseError,
+                    httpx2.HTTPError,
+                    TimeoutError,
+                ) as err:
+                    await self._async_handle_api_error(err)
+                finally:
+                    if call_started:
+                        accumulator.record_call(stream_state.usage)
+
+                if not stream_state.has_output or not _has_meaningful_content(
+                    new_contents
+                ):
+                    raise HomeAssistantError(
+                        translation_domain=DOMAIN,
+                        translation_key="empty_response",
                     )
-                    async with conv_stream:
-                        new_contents = [
-                            content
-                            async for content in (
-                                chat_log.async_add_delta_content_stream(
-                                    self.entity_id,
-                                    transform_conversation_stream(
-                                        chat_log,
-                                        conv_stream,
-                                        stream_state,
-                                        MistralNativeContent(),
-                                    ),
-                                )
-                            )
-                        ]
+
+                if request.conversation_request is not None:
+                    _, new_entries = convert_chat_log_to_conversation_inputs(
+                        new_contents
+                    )
+                    request.conversation_request.inputs.extend(new_entries)
                 else:
-                    stream = await self._async_open_chat_stream(request)
-                    async with AsyncExitStack() as stack:
-                        if isinstance(stream, AbstractAsyncContextManager):
-                            stream = await stack.enter_async_context(stream)
-                        new_contents = [
-                            content
-                            async for content in (
-                                chat_log.async_add_delta_content_stream(
-                                    self.entity_id,
-                                    _transform_stream(chat_log, stream, stream_state),
-                                )
-                            )
-                        ]
-            except (
-                MistralError,
-                NoResponseError,
-                httpx2.HTTPError,
-                TimeoutError,
-            ) as err:
-                await self._async_handle_api_error(err)
+                    request.messages.extend(_convert_chat_log_to_messages(new_contents))
 
-            if not stream_state.has_output or not _has_meaningful_content(new_contents):
-                raise HomeAssistantError(
-                    translation_domain=DOMAIN,
-                    translation_key="empty_response",
-                )
+                if not chat_log.unresponded_tool_results:
+                    self.coordinator.mark_connected()
+                    return
 
-            if request.conversation_request is not None:
-                _, new_entries = convert_chat_log_to_conversation_inputs(new_contents)
-                request.conversation_request.inputs.extend(new_entries)
-            else:
-                request.messages.extend(_convert_chat_log_to_messages(new_contents))
-
-            if not chat_log.unresponded_tool_results:
-                self.coordinator.mark_connected()
-                return
-
-        LOGGER.warning(
-            "Stopped after %s Mistral tool iterations with unresolved tool calls",
-            max_iterations,
-        )
-        raise HomeAssistantError(
-            translation_domain=DOMAIN,
-            translation_key="max_tool_iterations",
-            translation_placeholders={"maximum": str(max_iterations)},
-        )
+            LOGGER.warning(
+                "Stopped after %s Mistral tool iterations with unresolved tool calls",
+                max_iterations,
+            )
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="max_tool_iterations",
+                translation_placeholders={"maximum": str(max_iterations)},
+            )
+        finally:
+            self._commit_request_usage(accumulator)

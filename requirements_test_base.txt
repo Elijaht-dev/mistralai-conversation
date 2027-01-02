@@ -1,7 +1,7 @@
 hassil==3.13.1
 ha-ffmpeg==3.2.2
 # The pinned HA test fixtures patch habluetooth.util.recover_adapter, removed in 10.
-habluetooth==9.0.0
+habluetooth==10.0.1
 gazetteer-matcher==1.2.0
 home-assistant-intents==2026.12.1
 mistralai[realtime]==3.12.0
